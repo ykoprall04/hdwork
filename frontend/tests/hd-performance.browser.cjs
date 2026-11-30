@@ -9,6 +9,7 @@ async function run() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(7000);
     const requests = [], changes = [], errors = [];
+    const syncPosts = [];
     const user = {
       id: 2, name: 'Penguji', username: 'synthetic', role: 'SUPER_ADMIN',
       city_id: null, modules: ['TIAL', 'REQ', 'LOGIC_MO', 'LOGIC_PSB']
@@ -45,6 +46,15 @@ async function run() {
         pending, history: [pending], people: [{ id: 10, name: 'Andi' }], pics: [{ id: 'a', pic: 'Andi Sheets', user_id: null }],
         auto: true, configured: true, firstHour: 9, next: '2026-11-30T08:00:00Z'
       });
+      if (url.pathname.startsWith('/api/operations/recap/performance-sync/')) {
+        const request = route.request();
+        assert.equal(request.method(), 'POST');
+        assert.equal(request.headers()['x-csrf-token'], 'a'.repeat(64));
+        const action = url.pathname.split('/').at(-1);
+        assert.ok(['test', 'source', 'weights'].includes(action));
+        syncPosts.push({ action, body: request.postDataJSON() });
+        return json(action === 'weights' ? { success: true } : { validation: pending.counts });
+      }
       if (url.pathname === '/api/operations/recap/performance') {
         const query = Object.fromEntries(url.searchParams);
         requests.push(query);
@@ -180,6 +190,29 @@ async function run() {
     await tab.getByText(/Data aktif 8 baris, kandidat 4 baris/).waitFor();
     assert.equal(await tab.getByRole('button', { name:'Setujui', exact:true }).count(),1);
     assert.equal(await tab.getByRole('button', { name:'Tolak', exact:true }).count(),1);
+    const source = { link:'https://docs.google.com/spreadsheets/d/fixture12345/edit', tab:'DATA', firstHour:3, auto:false };
+    await tab.getByLabel('Link Google Sheets').fill(source.link);
+    await tab.getByLabel('Nama tab').fill(source.tab);
+    await tab.getByLabel(/Jam awal WIB/).fill(String(source.firstHour));
+    await tab.getByLabel('Auto Sync', { exact:true }).uncheck();
+    const submit = async (label, action) => {
+      const button = tab.getByRole('button', { name:label, exact:true });
+      const response = page.waitForResponse(res => new URL(res.url()).pathname === '/api/operations/recap/performance-sync/' + action);
+      await button.click();
+      assert.ok((await response).ok());
+      await button.and(tab.locator('button:enabled')).waitFor();
+    };
+    await submit('Tes Koneksi', 'test');
+    await tab.getByText('Validasi sampel hingga 2.000 baris.').waitFor();
+    assert.deepEqual(syncPosts, [{ action:'test', body:source }]);
+    await submit('Simpan konfigurasi', 'source');
+    assert.deepEqual(syncPosts, [{ action:'test', body:source }, { action:'source', body:source }]);
+    await submit('Simpan Bobot MODOROSO', 'weights');
+    assert.deepEqual(syncPosts, [
+      { action:'test', body:source },
+      { action:'source', body:source },
+      { action:'weights', body:{ MODIFY:{completed:2,cancelled:1}, DISCONNECT:{completed:3,cancelled:1} } }
+    ]);
     if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-desktop.png', fullPage:true });
     await page.getByRole('button', { name:'Gunakan mode malam' }).click();
     if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-dark.png', fullPage:true });
