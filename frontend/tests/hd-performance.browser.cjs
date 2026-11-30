@@ -16,7 +16,8 @@ async function run() {
     const commands = ['order', 'config_psb', 'mo', 'req'];
     const names = ['Andi','Arif','Bagus','Budi','Dika','Fajar','Ilham','Rian','Rizky','Wahyu'];
     let version = 0, weights = Object.fromEntries(commands.map(command => [command, { done: 1, failed: 1 }]));
-    let failLoad = false, failSave = false;
+    let failLoad = false, failSave = false, sync = false;
+    const pending = { id: 'fixture', state: 'PENDING', old_count: 8, new_count: 4, created_at: '2026-11-30T03:00:00Z', counts: { read:4,modify:3,disconnect:1,ignored:0,invalidDate:0,processed:4 } };
     await page.addInitScript(() => {
       sessionStorage.setItem('hdwork:operational:checkin:2', 'ONLINE');
       window.EventSource = class extends EventTarget { close() {} };
@@ -40,13 +41,21 @@ async function run() {
         version++;
         return json({ success: true });
       }
+      if (url.pathname === '/api/operations/recap/performance-sync') return json({
+        pending, history: [pending], people: [{ id: 10, name: 'Andi' }], pics: [{ id: 'a', pic: 'Andi Sheets', user_id: null }],
+        auto: true, configured: true, firstHour: 9, next: '2026-11-30T08:00:00Z'
+      });
       if (url.pathname === '/api/operations/recap/performance') {
         const query = Object.fromEntries(url.searchParams);
         requests.push(query);
         if (failLoad) return json({ message: 'Data fixture belum tersedia.' }, 503);
         const connection = {
-          query: async () => {}, beginTransaction: async () => {}, commit: async () => {}, release() {},
+          query: async sql => {
+            if (sql.includes('hd2_ps_weight')) return [[{ order_type: 'MODIFY', completed: 2, cancelled: 1 }, { order_type: 'DISCONNECT', completed: 3, cancelled: 1 }]];
+            if (sql.includes('hd2_ps_count')) return [[{ year:2026 }]];
+          }, beginTransaction: async () => {}, commit: async () => {}, release() {},
           execute: async (sql, params) => {
+            if (sql.includes('hd2_ps_count')) return [[{ id:10,order_type:'MODIFY',order_status:'COMPWORK',count:2 }, { id:10,order_type:'DISCONNECT',order_status:'CANCLWORK',count:1 }]];
             if (sql.includes('hd2_performance_weights')) return [commands.map(command => ({
               command, done_weight: weights[command].done, failed_weight: weights[command].failed, version
             }))];
@@ -59,6 +68,7 @@ async function run() {
             ]))];
           }
         };
+        if (sync) process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED = 'true';
         return json(await performance({ getConnection: async () => connection }, query, user));
       }
       return json({}, 404);
@@ -154,6 +164,38 @@ async function run() {
     await detail.waitFor();
     assert.equal(await tab.getByRole('heading', { name: 'Pengaturan Bobot' }).count(), 0);
     assert.equal(await tab.getByRole('button', { name: 'Simpan Bobot' }).count(), 0);
+    sync = true;
+    user.role = 'SUPER_ADMIN';
+    user.modules.push('MODOROSO');
+    await page.setViewportSize({ width:1440, height:1000 });
+    await page.reload();
+    await page.getByRole('button', { name:'Performansi HD' }).click();
+    const module = tab.getByLabel('Modul performansi');
+    await module.selectOption('MODOROSO');
+    await detail.selectOption('10');
+    await tab.getByRole('img', { name:'MO COMPWORK 2' }).waitFor();
+    await tab.getByRole('img', { name:'DO CANCLWORK 1' }).waitFor();
+    assert.ok(await tab.getByRole('button', { name:'Andi, 5 poin' }).isVisible());
+    await tab.getByRole('button', { name:'Monitoring dan Mapping PIC' }).click();
+    await tab.getByText(/Data aktif 8 baris, kandidat 4 baris/).waitFor();
+    assert.equal(await tab.getByRole('button', { name:'Setujui', exact:true }).count(),1);
+    assert.equal(await tab.getByRole('button', { name:'Tolak', exact:true }).count(),1);
+    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-desktop.png', fullPage:true });
+    await page.getByRole('button', { name:'Gunakan mode malam' }).click();
+    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-dark.png', fullPage:true });
+    await page.setViewportSize({ width:360,height:800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-mobile.png', fullPage:true });
+    user.role = 'ADMIN';
+    user.modules = ['LOGIC_MO'];
+    await page.reload();
+    await page.getByRole('button', { name:'Performansi HD' }).click();
+    await detail.waitFor();
+    assert.equal(await module.locator('option').filter({ hasText:'MODOROSO' }).count(),0);
+    await tab.getByRole('button', { name:'Monitoring dan Mapping PIC' }).click();
+    await tab.getByText(/Data aktif 8 baris, kandidat 4 baris/).waitFor();
+    assert.equal(await tab.getByRole('button', { name:'Setujui', exact:true }).count(),0);
+    assert.equal(await tab.getByRole('heading', { name:'Sumber Google Sheets' }).count(),0);
     assert.deepEqual(errors, []);
     console.log('PASS: Performansi HD desktop/mobile, filters, stacked chart, empty and detail states, save/refresh, Admin/Super Admin writes and hidden settings for HD.');
   } finally {

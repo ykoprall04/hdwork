@@ -1,6 +1,7 @@
 const {randomBytes,createHash,createHmac}=require('node:crypto');
 const bcrypt=require('bcrypt'),jwt=require('jsonwebtoken');
-const roles=['SUPER_ADMIN','ADMIN','HD','SHOW_ONLY'],{modules}=require('../operations/modules');
+const roles=['SUPER_ADMIN','ADMIN','HD','SHOW_ONLY'],{modules:orderModules}=require('../operations/modules');
+const modules=[...orderModules,'MODOROSO'];
 const reject=(statusCode=403,message='Permintaan akun tidak diizinkan')=>Object.assign(Error(message),{statusCode,publicMessage:message});
 const approved=u=>u.approval_status===undefined||u.approval_status==='APPROVED';
 function username(value){if(typeof value!=='string'||! /^[a-zA-Z0-9._-]{3,64}$/.test(value))throw reject(400,'Username harus 3–64 karakter: huruf, angka, titik, garis bawah atau tanda hubung');return value.toLowerCase();}

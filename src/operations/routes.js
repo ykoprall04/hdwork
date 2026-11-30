@@ -34,6 +34,16 @@ router.post('/recap/chart/export',wrap(async(req,res)=>{
  res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
  res.attachment('hdwork-grafik.xlsx').send(file);
 }));
+router.get('/recap/performance-sync',wrap(async(req,res)=>{
+ if(process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED!=='true')throw fail(404);
+ res.set('Cache-Control','private, no-store');
+ res.json(await require('./read').readTx(pool(),connection=>require('../performance-sync/admin').monitoring(connection,req.user)));
+}));
+router.post('/recap/performance-sync/:action',wrap(async(req,res)=>{
+ h.csrf(req,req.sessionToken);
+ if(process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED!=='true')throw fail(404);
+ res.json(await require('../performance-sync/admin').change(writePool(),req.user,req.sessionToken,req.params.action,req.body));
+}));
 router.get('/recap/performance',wrap(async(req,res)=>res.json(
  await require('./hd-performance').performance(pool(),req.query,req.user)
 )));

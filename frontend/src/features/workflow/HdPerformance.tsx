@@ -3,20 +3,22 @@ import { Activity, ChartColumnIncreasing, CircleCheck, Layers, Save, Settings, T
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { request } from './api';
+import PerformanceSyncSettings, { type ExternalWeights } from './PerformanceSyncSettings';
 
 const commands = ['order', 'config_psb', 'mo', 'req'] as const;
-type Command = typeof commands[number];
+type Command = typeof commands[number] | 'MODIFY' | 'DISCONNECT';
+const label = (command: Command) => command === 'MODIFY' ? 'MO' : command === 'DISCONNECT' ? 'DO' : '/' + command;
 type Counts = { done: number; failed: number; points: number };
 type Person = Counts & { id: string; name: string; commands: Record<Command, Counts> };
-type Weights = Record<Command, Pick<Counts, 'done' | 'failed'>>;
-type Draft = Record<Command, { done: string; failed: string }>;
+type Weights = Record<typeof commands[number], Pick<Counts, 'done' | 'failed'>>;
+type Draft = Record<typeof commands[number], { done: string; failed: string }>;
 type Data = {
-  people: Person[]; commands: Command[]; weights?: Weights; version?: string; years: number[];
+  people: Person[]; commands: Command[]; weights?: Weights; version?: string; years: number[]; syncEnabled?: boolean; modoroso?: boolean; externalWeights?: ExternalWeights;
   from: string; to: string; totals: Counts & { active: number; average: number };
 };
 type Period = 'daily' | 'weekly' | 'monthly';
 
-const colors: Record<Command, string> = { order: '#217be8', config_psb: '#9169df', mo: '#0d9e9f', req: '#e59a28' };
+const colors: Record<Command, string> = { order: '#217be8', config_psb: '#9169df', mo: '#0d9e9f', req: '#e59a28', MODIFY: '#db2777', DISCONNECT: '#6366f1' };
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
 const monthName = new Intl.DateTimeFormat('id-ID', { month: 'long', timeZone: 'UTC' });
 const dateLabel = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -74,7 +76,7 @@ export default function HdPerformance() {
     <div className={panel + ' flex flex-wrap items-end gap-3'}>
       <label className="grid flex-1 gap-1 text-xs font-medium sm:flex-none">Modul
         <select aria-label="Modul performansi" className={input + ' sm:w-36'} value={area} onChange={event => setArea(event.target.value)}>
-          <option>ALL</option><option>TIAL</option><option>LOGIC</option>
+          <option>ALL</option><option>TIAL</option><option>LOGIC</option>{(data ?? result?.data)?.modoroso && <option>MODOROSO</option>}
         </select>
       </label>
       <div className="order-3 w-full space-y-1 sm:order-0 sm:w-auto">
@@ -121,12 +123,13 @@ export default function HdPerformance() {
     </article>
 
     {data && <>
-      <Summary totals={data.totals} />
+      <Summary totals={data.totals} selected={data.commands} />
       {canManageWeights && data.weights && data.version && <WeightCard key={data.version} weights={data.weights} version={data.version} onSaved={update} />}
-      <DetailCard key={query} data={data} value={detail} onChange={setDetail} />
     </>}
+    {canManageWeights && result?.data?.syncEnabled && result.data.externalWeights && <PerformanceSyncSettings weights={result.data.externalWeights} superAdmin={user?.role === 'SUPER_ADMIN'} onChanged={update} />}
+    {data && <DetailCard key={query} data={data} value={detail} onChange={setDetail} />}
     <p className="text-xs leading-relaxed text-muted-foreground">
-      Periode memakai WIB dan waktu penyelesaian terakhir. Hanya penyelesaian Web dengan audit dan pelaku yang dapat diverifikasi yang dihitung. Order yang dibuka kembali masuk hitungan setelah diselesaikan kembali. Bobot aktif berlaku untuk semua periode.
+      Periode memakai WIB dan waktu penyelesaian terakhir untuk order bot. {data?.syncEnabled && 'MO dan DO memakai TANGGAL ORDER dari Google Sheets.'} Hanya penyelesaian Web dengan audit dan pelaku yang dapat diverifikasi yang dihitung. Order yang dibuka kembali masuk hitungan setelah diselesaikan kembali. Bobot aktif berlaku untuk semua periode.
     </p>
   </section>;
 }
@@ -139,12 +142,12 @@ function StackedChart({ people, selected }: { people: Person[]; selected: Comman
   return <>
     <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-muted-foreground">
       {selected.map(command => <li className="flex items-center gap-1.5" key={command}>
-        <span className="size-2.5 rounded-full" style={{ background: colors[command] }} />/{command}
+        <span className="size-2.5 rounded-full" style={{ background: colors[command] }} />{label(command)}
       </li>)}
     </ul>
     <div role="status" className="min-h-6 text-xs text-muted-foreground">
       {focused && <><strong className="text-foreground">{focused.name} · {number.format(focused.points)} poin</strong>
-        {selected.map(command => <span key={command}> · /{command} {number.format(focused.commands[command].points)}</span>)}</>}
+        {selected.map(command => <span key={command}> · {label(command)} {number.format(focused.commands[command].points)}</span>)}</>}
     </div>
     <div className="flex min-w-0 gap-2">
       <div aria-hidden className="relative mt-5 h-40 w-10 shrink-0 text-right text-[10px] text-muted-foreground">
@@ -175,10 +178,16 @@ function StackedChart({ people, selected }: { people: Person[]; selected: Comman
   </>;
 }
 
-function Summary({ totals }: { totals: Data['totals'] }) {
+function statusLabels(selected: Command[]) {
+  const sheet = selected.some(command => command === 'MODIFY' || command === 'DISCONNECT');
+  const bot = selected.some(command => command !== 'MODIFY' && command !== 'DISCONNECT');
+  return sheet ? (bot ? ['DONE / COMPWORK', 'GAGAL / CANCLWORK'] : ['COMPWORK', 'CANCLWORK']) : ['DONE', 'GAGAL'];
+}
+function Summary({ totals, selected }: { totals: Data['totals']; selected: Command[] }) {
+  const [done, failed] = statusLabels(selected);
   const cards = [
-    ['Total DONE', totals.done, CircleCheck, 'text-emerald-700 bg-emerald-500/10 dark:text-emerald-300'],
-    ['Total GAGAL', totals.failed, TriangleAlert, 'text-amber-700 bg-amber-500/10 dark:text-amber-300'],
+    ['Total ' + done, totals.done, CircleCheck, 'text-emerald-700 bg-emerald-500/10 dark:text-emerald-300'],
+    ['Total ' + failed, totals.failed, TriangleAlert, 'text-amber-700 bg-amber-500/10 dark:text-amber-300'],
     ['Total Poin', totals.points, Layers, 'text-primary bg-blue-500/10'],
     ['Rata-rata per HD Aktif', totals.average, Activity, 'text-teal-700 bg-teal-500/10 dark:text-teal-300'],
   ] as const;
@@ -236,6 +245,7 @@ function WeightCard({ weights, version, onSaved }: { weights: Weights; version: 
 function DetailCard({ data, value, onChange }: { data: Data; value: string; onChange: (value: string) => void }) {
   const [page, setPage] = useState(0);
   const person = data.people.find(person => person.id === value);
+  const [done, failed] = statusLabels(data.commands);
   const displayValue = person || value === 'ALL' ? value : '';
   const lastPage = Math.max(0, Math.ceil(data.people.length / 15) - 1);
   const currentPage = Math.min(page, lastPage);
@@ -252,7 +262,7 @@ function DetailCard({ data, value, onChange }: { data: Data; value: string; onCh
     </div>}
     {displayValue === 'ALL' && <>
       <table className="mt-3 w-full table-fixed text-xs sm:text-sm">
-        <thead className="border-b"><tr><th className="w-[43%] py-2 text-left">Nama HD</th><th>DONE</th><th>GAGAL</th><th>Total Poin</th></tr></thead>
+        <thead className="border-b"><tr><th className="w-[43%] py-2 text-left">Nama HD</th><th>{done}</th><th>{failed}</th><th>Total Poin</th></tr></thead>
         <tbody>{data.people.slice(currentPage * 15, currentPage * 15 + 15).map(person => <tr key={person.id} className="border-b text-center tabular-nums">
           <th scope="row" className="py-2 pr-1 text-left font-medium wrap-break-word">{person.name}</th><td>{number.format(person.done)}</td><td>{number.format(person.failed)}</td><td>{number.format(person.points)}</td>
         </tr>)}</tbody>
@@ -269,23 +279,24 @@ function DetailCard({ data, value, onChange }: { data: Data; value: string; onCh
 }
 
 function DetailChart({ person, selected }: { person: Person; selected: Command[] }) {
+  const [done, failed] = statusLabels(selected);
   const max = Math.max(1, ...selected.flatMap(command => [person.commands[command].done, person.commands[command].failed]));
   return <section className="mt-4">
     <h3 className="font-semibold">{person.name}</h3>
-    <p className="text-sm text-muted-foreground">{number.format(person.done)} DONE · {number.format(person.failed)} GAGAL · {number.format(person.points)} poin</p>
-    <p className="mt-3 text-xs font-medium"><span className="text-emerald-700 dark:text-emerald-300">● DONE</span> <span className="text-amber-700 dark:text-amber-300">● GAGAL</span></p>
+    <p className="text-sm text-muted-foreground">{number.format(person.done)} {done} · {number.format(person.failed)} {failed} · {number.format(person.points)} poin</p>
+    <p className="mt-3 text-xs font-medium"><span className="text-emerald-700 dark:text-emerald-300">● {done}</span> <span className="text-amber-700 dark:text-amber-300">● {failed}</span></p>
     <div className="mt-5 flex items-end gap-1 border-b">
       {selected.map(command => <div key={command} className="grid min-w-0 flex-1 justify-items-center gap-2 py-2 text-center text-[10px] sm:text-xs">
         <div className="flex h-28 w-full max-w-20 items-end justify-center gap-1 px-1">
           {(['done', 'failed'] as const).map(status => {
             const count = person.commands[command][status];
-            return <div role="img" aria-label={`/${command} ${status === 'done' ? 'DONE' : 'GAGAL'} ${count}`} key={status}
+            return <div role="img" aria-label={`${label(command)} ${command === 'MODIFY' || command === 'DISCONNECT' ? (status === 'done' ? 'COMPWORK' : 'CANCLWORK') : (status === 'done' ? 'DONE' : 'GAGAL')} ${count}`} key={status}
               className={`relative w-1/2 rounded-t ${status === 'done' ? 'bg-emerald-500' : 'bg-amber-400'}`} style={{ height: count / max * 100 + '%' }}>
               <span className="absolute inset-x-0 bottom-full text-center tabular-nums">{number.format(count)}</span>
             </div>;
           })}
         </div>
-        <span className="max-w-full wrap-break-word font-medium">/{command}</span>
+        <span className="max-w-full wrap-break-word font-medium">{label(command)}</span>
       </div>)}
     </div>
   </section>;
