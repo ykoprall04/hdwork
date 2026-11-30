@@ -32,7 +32,7 @@ function WeightForm({ weights, save, busy }: { weights: ExternalWeights; save: (
         <input name={type + status} className={style + ' w-28'} type="number" min="0" max="10000" step=".01" defaultValue={weights[type][status]} required />
       </label>)}
     </fieldset>)}
-    <Button disabled={busy}>Simpan Bobot MODOROSO</Button>
+    <Button type="submit" disabled={busy}>Simpan Bobot MODOROSO</Button>
   </form>;
 }
 
@@ -114,7 +114,10 @@ export default function PerformanceSyncSettings({ weights, superAdmin, onChanged
         <label className="grid gap-1">Nama tab<input className={style} name="tab" required defaultValue={info.source?.tab} /></label>
         <label className="grid gap-1">Jam awal WIB (interval 6 jam)<input className={style + ' w-24'} type="number" min="0" max="23" name="hour" required defaultValue={info.firstHour} /></label>
         <label className="flex gap-2"><input type="checkbox" name="auto" defaultChecked={info.auto} />Auto Sync</label>
-        <div className="flex flex-wrap gap-2"><Button id="performance-test-source" variant="outline" disabled={busy}>Tes Koneksi</Button><Button disabled={busy}>Simpan konfigurasi</Button></div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" id="performance-test-source" variant="outline" disabled={busy}>Tes Koneksi</Button>
+          <Button type="submit" disabled={busy}>Simpan konfigurasi</Button>
+        </div>
         {validation && <div role="status"><p>Validasi sampel hingga 2.000 baris.</p><CountList data={validation} /></div>}
       </form>}
       <section className={card}>
