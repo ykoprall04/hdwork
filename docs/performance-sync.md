@@ -96,12 +96,17 @@ controls, with no network calls to Google.
 Use an isolated Windows VM on the office PC, or another dedicated test
 machine. The protected Web pools require the local `hdwork2` schema on
 `127.0.0.1:3306`, so a different Git worktree on the production Windows host
-alone is insufficient isolation. Keep staging Web loopback-only with a
-distinct test origin and Scheduled Task. Use fixture accounts, a separate
-MySQL instance, and no production Telegram credentials.
+alone is insufficient isolation. Use fixture accounts, a separate MySQL
+instance, and no production Telegram credentials. Use a distinct staging
+Scheduled Task. For the protected-runtime rehearsal, the launcher requires
+the existing production hostname. Resolve that name to the local staging TLS
+listener **inside the VM only**, trust the staging certificate there, and
+block egress from the VM to the real Web origin. Verify DNS, certificate and
+listener before login. Keep the staging listener off the public tunnel and
+use a fresh browser profile with synthetic accounts.
 
 1. Fetch and verify the candidate commit in a clean staging checkout. Prepare
-   the baseline Web runtime and its roll-backup package. In the staging VM,
+   the baseline Web runtime and its rollback package. In the staging VM,
    rehearse the validator-first, migration 023, exact-grant, updater dry-run,
    and protected Web environment sequence described above. The stock updater
    resolves `origin/main`. Before merge use a reviewed explicit-target staging
