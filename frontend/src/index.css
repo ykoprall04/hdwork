@@ -1,6 +1,8 @@
 @import "@fontsource-variable/geist";
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -146,18 +148,6 @@ body {
   color:var(--foreground);
   font-family:'Geist Variable',Arial,sans-serif;
   font-size:14px;
-}
-.dark .op-shell {
-  --background:#0f172a;
-  --foreground:#f1f5f9;
-  --card:#172238;
-  --card-foreground:#f1f5f9;
-  --primary:#93b4ff;
-  --primary-foreground:#101b35;
-  --border:#334155;
-  --muted:#1e293b;
-  --muted-foreground:#b4c0d1;
-  --input:#475569;
 }
 .op-shell[data-collapsed="true"] {
   --op-sidebar:76px;
@@ -386,19 +376,6 @@ body {
   margin:0 auto;
   padding:16px 28px 40px;
   outline:none;
-}
-.op-local-status {
-  display:flex;
-  align-items:center;
-  gap:6px;
-  margin:0 0 16px;
-  font-size:10px;
-  color:var(--muted-foreground);
-}
-.op-local-status>span {
-  width:6px;
-  height:6px;
-  border-radius:50%;
 }
 .op-page>header h1 {
   font-size:26px;
@@ -808,11 +785,6 @@ body {
 }
 
 /* B2C work panel is nonmodal: the list remains available for switching orders. */
-.op-status-bar {
-  display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
-}
-.op-status-bar button { min-height: 36px; font-size: 11px; }
 .op-work-panel {
   position: fixed; inset: 0 0 0 auto; width: 50vw; height: 100dvh;
   z-index: 45; display: flex; flex-direction: column; outline: none;
@@ -884,7 +856,7 @@ body {
 .op-page:has(.op-process-workspace-card)>*+* { margin-top:0; }
 .op-process-workspace-card { display:flex; flex:1; min-height:0; overflow:hidden; gap:0!important; padding:0!important; }
 .op-process-workspace-card-content { display:flex; flex:1; min-width:0; min-height:0; overflow:hidden; padding:0!important; }
-.op-process-workspace { display: grid; grid-template-columns: minmax(0,3fr) minmax(0,7fr); height: min(72dvh,820px); min-height: 520px; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.op-process-workspace { display: grid; grid-template-columns: minmax(0,3fr) minmax(0,7fr); grid-template-rows: minmax(0,1fr); height: min(72dvh,820px); min-height: 520px; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .op-process-workspace { flex:1; height:100%; min-height:0; }
 .op-process-work-list { display: flex; min-width: 0; min-height: 0; flex-direction: column; gap: 10px; overflow: hidden; padding: 14px; border-right: 1px solid var(--border); }
 .op-process-work-items { min-height: 0; overflow-y: auto; }
@@ -917,6 +889,13 @@ body {
 .op-process-detail .op-chat-composer form { flex:0 1 auto; }
 .op-process-detail .op-chat-composer textarea { height:44px; min-height:40px; max-height:64px; resize:vertical; }
 .op-process-detail .op-chat-action-bar { flex:0 0 auto; margin-top:8px; padding-top:8px; }
+.op-process-detail .op-work-panel-actions {
+  margin: 0;
+  padding: 8px 16px;
+  max-height: 40%;
+  overflow-y: auto;
+  background: var(--card);
+}
 @media (max-width: 767px) {
  .op-body:has(.op-process-workspace-card) { height:100dvh; }
  .op-main:has(.op-process-workspace-card) { padding:8px; }
@@ -936,3 +915,65 @@ body {
 @media (max-height: 700px) {
   .op-work-panel .op-chat-composer textarea { height: 44px; min-height: 44px; padding-top: 8px; padding-bottom: 8px; }
 }
+
+/* Keep the order, notes, and composer reachable on short screens. */
+.op-work-panel[data-workflow-detail] .op-work-panel-content { overflow-y: auto; }
+.op-work-panel[data-workflow-detail] .op-panel-summary {
+  flex: 0 0 auto; max-height: none; overflow: visible;
+}
+.op-work-panel[data-workflow-detail] .op-original-message {
+  min-height: 44px; max-height: max(44px, min(34dvh, 300px));
+  overflow-y: auto; cursor: text;
+}
+.op-work-panel[data-workflow-detail] .op-original-message[data-resized="true"] {
+  max-height: max(44px, min(36dvh, 320px));
+}
+.op-original-message:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.op-work-panel[data-workflow-detail] .op-order-chat { min-height: 254px; overflow: visible; }
+.op-work-panel[data-workflow-detail] .op-chat-composer { flex: 0 0 auto; max-height: max(140px, 50dvh); }
+.op-work-panel[data-workflow-detail] .op-chat-history { min-height: 96px; }
+.op-history-start { flex: 0 0 1px; }
+
+.op-incoming-command {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--command-accent, var(--muted-foreground)) 36%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--command-accent, var(--muted-foreground)) 16%, transparent);
+  color: var(--foreground);
+}
+.op-incoming-command[data-command="config_psb"] { --command-accent: #3187ff; }
+.op-incoming-command[data-command="order"] { --command-accent: #7ad500; }
+.op-incoming-command:is([data-command="mo"], [data-command="req"]) { --command-accent: #eab308; }
+
+@media (max-width: 767px) {
+  .op-order-table[data-incoming-layout] tr { grid-template-columns: minmax(0, 1fr) auto; }
+  .op-order-table[data-incoming-layout] td:first-child { grid-column: 1; }
+  .op-order-table[data-incoming-layout] .op-incoming-actions { grid-column: 2; grid-row: 1; width: auto; justify-self: end; }
+}
+
+@media (min-width: 768px) {
+  .op-order-table[data-incoming-layout] td[data-label] { padding-block: 8px; vertical-align: top; }
+  .op-incoming-line { display: flex; min-height: 1.75rem; align-items: center; }
+  .op-order-table[data-incoming-layout] td:is([data-label="Petugas"], [data-label="Waktu masuk"]) .op-incoming-line {
+    display: block;
+    line-height: 1.75rem;
+  }
+}
+
+.op-order-table tr[data-unopened="true"], .op-process-work-items button[data-unopened="true"] {
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  box-shadow: inset 3px 0 var(--primary);
+}
+.op-order-new-badge, .op-escalation-badge {
+  display: inline-block;
+  border: 1px solid color-mix(in srgb, var(--order-badge-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--order-badge-accent) 16%, transparent);
+  color: var(--foreground);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.op-order-new-badge { --order-badge-accent: var(--primary); }
+.op-escalation-badge { --order-badge-accent: #e98226; }

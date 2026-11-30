@@ -9,6 +9,7 @@ const read=()=>require('./read').reader(pool());
 const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){if(res.headersSent)return res.destroy();const code=[400,401,403,404,409,429].includes(e.statusCode)?e.statusCode:503;res.status(code).json({success:false,message:e.publicMessage|| (code===429?'Dua export/koneksi sedang berjalan. Coba lagi nanti.':code===409?'Order sudah berubah atau tindakan tidak sesuai. Muat ulang.':({400:'Identifier atau parameter pekerjaan tidak valid',401:'Sesi telah berakhir',403:'Anda tidak berwenang mengakses pekerjaan ini',404:'Order tidak ditemukan dalam modul yang diizinkan',503:'Layanan pekerjaan belum tersedia. Coba kembali.'}[code]))});}};
 const exporter=()=>exportService||=(require('./export').createExporter({pool:pool(),authenticate:token=>h.service().me(token)}));
 let chatRoutes;router.use('/chat',(req,res,next)=>{chatRoutes||=require('../chat/routes').createRoutes({http:h});return chatRoutes(req,res,next);});
+let assistantRoutes;router.use('/assistant',(req,res,next)=>{if(!process.env.HDWORK2_ASSISTANT_DIRECTORY)return res.status(503).json({message:'Tanya Yanto belum dikonfigurasi.'});assistantRoutes||=require('../assistant/routes').createRoutes({http:h});return assistantRoutes(req,res,next);});
 let systemRoutes;router.use('/system',(req,res,next)=>{systemRoutes||=require('../system/routes').createRoutes({http:h});return systemRoutes(req,res,next);});
 let vlanRoutes;router.use('/vlan',(req,res,next)=>{vlanRoutes||=require('../vlan/routes').createRoutes({http:h,readPool:pool,writePool});return vlanRoutes(req,res,next);});
 router.get('/orders/:id/vlan-format',wrap(require('../vlan/routes').formatHandler({readOrder:(id,user)=>read().detail(id,user),readPool:pool})));
@@ -32,6 +33,14 @@ router.post('/recap/chart/export',wrap(async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
  res.attachment('hdwork-grafik.xlsx').send(file);
+}));
+router.get('/recap/performance',wrap(async(req,res)=>res.json(
+ await require('./hd-performance').performance(pool(),req.query,req.user)
+)));
+router.post('/recap/performance/weights',wrap(async(req,res)=>{
+ h.csrf(req,req.sessionToken);
+ require('../system/policy').admin(req.user);
+ res.json(await require('./hd-performance').saveWeights(writePool(),req.user,req.sessionToken,req.body));
 }));
 router.get('/people',wrap(async(req,res)=>res.json({success:true,...await read().people(req.user,Number(req.query.page||1))})));
 router.get('/events',wrap(async(req,res)=>{live||=(require('./live').createLive({pool:pool(),authenticate:token=>h.service().me(token)}));live.open(req,res,req.user,req.sessionToken);}));
