@@ -42,7 +42,7 @@ and pending snapshots and PIC mappings remain available.
 2. Follow the validator-first procedure in [Performansi HD](hd-performance.md).
    Install and pin the compatible validator while the feature is disabled, then
    verify startup. Apply migration 023 once and review
-   [exact grants](../ops/examples/hdwork2-performance-sync-grants.review.sql).
+   [exact grants](../database/manual/hdwork2-performance-sync-grants.review.sql).
    Create the worker identity with a separate password stored privately.
 3. Build Web with the existing operational build flags. Run the official
    updater dry-run against an approved release and baseline. Use

@@ -38,7 +38,7 @@ test('MySQL 8.4 Performance Sync snapshot lifecycle, concurrent workers, mapping
     await change(db,superAdmin,'super-test','source',{...invalidSource,tab:'New source'},async()=>async()=>({counts:{processed:4}}));
     assert.equal((await state(db)).tab_name,'New source');
     await db.query("CREATE USER 'hdwork_ops_read'@'%' IDENTIFIED BY 'fixture-read', 'hdwork_ops_write'@'%' IDENTIFIED BY 'fixture-write', 'hdwork_performance_sync'@'%' IDENTIFIED BY 'fixture-worker'");
-    await db.query(readFileSync(__dirname + '/../ops/examples/hdwork2-performance-sync-grants.review.sql','utf8').replaceAll("'localhost'", "'%'"));
+    await db.query(readFileSync(__dirname + '/../database/manual/hdwork2-performance-sync-grants.review.sql','utf8').replaceAll("'localhost'", "'%'"));
     await db.query("GRANT SELECT ON hdwork2.users TO 'hdwork_ops_read'@'%', 'hdwork_ops_write'@'%'; GRANT SELECT ON hdwork2.hd2_sessions TO 'hdwork_ops_write'@'%'; GRANT INSERT ON hdwork2.hd2_audit TO 'hdwork_ops_write'@'%'");
     const fixturePool = (user, password) => mysql.createPool({host:'127.0.0.1',port,user,password,database:'hdwork2',timezone:'Z'});
     reader = fixturePool('hdwork_ops_read', 'fixture-read');
