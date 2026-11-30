@@ -51,7 +51,7 @@ async function prune(db) {
     WHERE r.finished_at < UTC_TIMESTAMP() - INTERVAL 1 DAY AND r.state IN ('FAILED','APPLIED','REJECTED')
       AND NOT (r.id <=> c.active_id) AND NOT (r.id <=> c.pending_id)
       AND (EXISTS (SELECT 1 FROM hd2_ps_detail d WHERE d.snapshot_id=r.id)
-        OR EXISTS (SELECT 1 FROM hd2_ps_count a WHERE a.snapshot_id=r.id))
+        OR EXISTS (SELECT 1 FROM hd2_ps_count a WHERE a.snapshot_id=r.id COLLATE utf8mb4_0900_ai_ci))
     ORDER BY r.finished_at LIMIT 1`);
   if (obsolete) {
     await db.execute('DELETE FROM hd2_ps_detail WHERE snapshot_id=? LIMIT 500', [obsolete.id]);
@@ -60,7 +60,7 @@ async function prune(db) {
   await db.query(`DELETE FROM hd2_ps_run WHERE finished_at < UTC_TIMESTAMP() - INTERVAL 30 DAY AND state<>'PENDING'
     AND id NOT IN (SELECT active_id FROM hd2_ps_config WHERE active_id IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM hd2_ps_detail d WHERE d.snapshot_id=hd2_ps_run.id)
-    AND NOT EXISTS (SELECT 1 FROM hd2_ps_count a WHERE a.snapshot_id=hd2_ps_run.id) LIMIT 100`);
+    AND NOT EXISTS (SELECT 1 FROM hd2_ps_count a WHERE a.snapshot_id=hd2_ps_run.id COLLATE utf8mb4_0900_ai_ci) LIMIT 100`);
 }
 async function run(pool, connect, now = Date.now()) {
   const db = await pool.getConnection();
@@ -145,11 +145,11 @@ async function decide(db, actor, id, approve) {
 }
 async function countsFor(db, start, end) {
   const [rows] = await db.execute(`SELECT p.user_id id,r.order_type,r.order_status,SUM(r.quantity) count
-    FROM hd2_ps_config c JOIN hd2_ps_count r ON r.snapshot_id=c.active_id
+    FROM hd2_ps_config c JOIN hd2_ps_count r ON r.snapshot_id=c.active_id COLLATE utf8mb4_0900_ai_ci
     JOIN hd2_ps_pic p ON p.pic_hash=SHA2(r.pic,256)
     WHERE c.id=1 AND r.order_date>=? AND r.order_date<? AND BINARY r.order_status IN ('COMPWORK','CANCLWORK') AND p.user_id IS NOT NULL
     GROUP BY p.user_id,r.order_type,r.order_status`, [start, end]);
-  const [years] = await db.query('SELECT DISTINCT YEAR(r.order_date) year FROM hd2_ps_config c JOIN hd2_ps_count r ON r.snapshot_id=c.active_id WHERE c.id=1');
+  const [years] = await db.query('SELECT DISTINCT YEAR(r.order_date) year FROM hd2_ps_config c JOIN hd2_ps_count r ON r.snapshot_id=c.active_id COLLATE utf8mb4_0900_ai_ci WHERE c.id=1');
   return { rows, years };
 }
 module.exports = { run, state, transaction, audit, decide, countsFor, slot, hold };
