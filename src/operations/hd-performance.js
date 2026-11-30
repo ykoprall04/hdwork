@@ -45,15 +45,28 @@ const activeHd = "u.role='HD' AND u.is_active=TRUE";
 
 async function performance(pool, query, user) {
   viewer(user);
-  const { area, start, end, commands: selected } = chartSelection(query);
+  const modoroso = query.area === 'MODOROSO';
+  const enabled = process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED === 'true';
+  const permitted = enabled && user.modules.includes('MODOROSO');
+  if (modoroso && !permitted) throw fail(403);
+  const { area, start, end, commands: selected } = chartSelection(modoroso ? { ...query, area: 'ALL' } : query);
+  const external = permitted && (modoroso || area === 'ALL');
+  const manage = ['ADMIN', 'SUPER_ADMIN'].includes(user.role);
+  const activeCommands = [...(modoroso ? [] : commands), ...(external ? ['MODIFY','DISCONNECT'] : [])];
   const moduleFilter = scope => filters({ area: scope === 'ALL' ? 'B2C' : scope }, user, { recap: true }).allowed;
-  const allowed = moduleFilter(area);
+  const allowed = modoroso ? [] : moduleFilter(area);
   const yearModules = moduleFilter('ALL');
   const filterSql = (modules, selectedCommands) => `o.access_module IN (${placeholders(modules)})
     AND o.command IN (${placeholders(selectedCommands)}) AND o.status IN ('DONE','FAILED')
     AND o.finished_at IS NOT NULL AND ${activeHd} AND ${verified}`;
   return readTx(pool, async connection => {
     const config = await readWeights(connection);
+    const externalWeights = {};
+    if (external || (enabled && manage)) {
+      const [weights] = await connection.query('SELECT * FROM hd2_ps_weight');
+      for (const row of weights) externalWeights[row.order_type] = { done: Number(row.completed), failed: Number(row.cancelled) };
+    }
+    const sheet = external ? await require('../performance-sync/store').countsFor(connection, calendarDate(start), calendarDate(end)) : { rows: [], years: [] };
     const [people] = await connection.execute(`SELECT u.id,u.name FROM users u WHERE ${activeHd} ORDER BY u.name,u.id`);
     const [rows] = allowed.length ? await connection.execute(
       `SELECT o.final_user_id AS id,o.command,o.status,COUNT(*) AS count
@@ -70,7 +83,7 @@ async function performance(pool, query, user) {
 
     const byId = new Map(people.map(person => [String(person.id), {
       id: String(person.id), name: person.name,
-      commands: Object.fromEntries(commands.map(command => [command, { done: 0, failed: 0, points: 0 }])),
+      commands: Object.fromEntries(activeCommands.map(command => [command, { done: 0, failed: 0, points: 0 }])),
       done: 0, failed: 0, points: 0
     }]));
     let totalCents = 0, done = 0, failed = 0;
@@ -79,10 +92,14 @@ async function performance(pool, query, user) {
       const status = row.status === 'DONE' ? 'done' : 'failed';
       person.commands[row.command][status] = Number(row.count);
     }
+    for (const row of sheet.rows) {
+      const person = byId.get(String(row.id));
+      if (person?.commands[row.order_type]) person.commands[row.order_type][row.order_status === 'COMPWORK' ? 'done' : 'failed'] = Number(row.count);
+    }
     for (const person of byId.values()) {
       let personCents = 0;
-      for (const command of commands) {
-        const stats = person.commands[command], weight = config.weights[command];
+      for (const command of activeCommands) {
+        const stats = person.commands[command], weight = config.weights[command] ?? externalWeights[command];
         const cents = stats.done * Math.round(weight.done * 100) + stats.failed * Math.round(weight.failed * 100);
         stats.points = cents / 100;
         personCents += cents;
@@ -96,8 +113,9 @@ async function performance(pool, query, user) {
     }
     const active = people.length;
     return {
-      ...(['ADMIN', 'SUPER_ADMIN'].includes(user.role) ? config : {}), people: [...byId.values()], commands: commands.filter(command => selected.includes(command)),
-      years: yearRows.map(row => Number(row.year)), from: calendarDate(start), to: calendarDate(end - day),
+      ...(manage ? config : {}), ...(enabled ? { syncEnabled: true, modoroso: permitted } : {}), ...(enabled && manage ? { externalWeights } : {}),
+      people: [...byId.values()], commands: activeCommands.filter(command => externalWeights[command] || (selected.includes(command) && (!enabled || area !== 'ALL' || allowed.includes(({ order: 'TIAL', req: 'REQ', mo: 'LOGIC_MO', config_psb: 'LOGIC_PSB' })[command])))),
+      years: [...new Set([...yearRows, ...sheet.years].map(row => Number(row.year)))].sort((a,b) => b - a), from: calendarDate(start), to: calendarDate(end - day),
       totals: { done, failed, points: totalCents / 100, active, average: active ? totalCents / 100 / active : 0 }
     };
   });

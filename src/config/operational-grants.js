@@ -12,6 +12,16 @@ const chatWrite={...systemWrite,users:['SELECT (id, is_active, name, role, usern
 const chatCourier={...systemCourier,hd2_chat_messages:['SELECT','INSERT']};
 const policies={chatRead,chatWrite,courierChat:{...courier,...chatCourier,hd2_courier_outbox:['SELECT (id, telegram_message_id)']},courierSendChat:{...courierSend,...chatCourier},read,write,courier,courierSend,trialWrite,systemRead,systemWrite,courierSystem:{...courier,...systemCourier},courierSendSystem:{...courierSend,...systemCourier}};
 for(const name of ['chatWrite','courierSendChat'])policies[name+'Fifo']={...policies[name],hd2_courier_lanes:['SELECT','INSERT','UPDATE']};
+const performanceSyncRead = {
+ hd2_ps_config:['SELECT'],hd2_ps_run:['SELECT'],hd2_ps_count:['SELECT'],hd2_ps_pic:['SELECT'],hd2_ps_weight:['SELECT']
+};
+const performanceSyncWrite = {
+ ...performanceSyncRead,
+ hd2_ps_config:['SELECT','UPDATE (active_id, auto_sync, first_hour, last_slot, pending_id, sheet_id, tab_name, version)'],
+ hd2_ps_run:['SELECT','INSERT','UPDATE (finished_at, state)'],
+ hd2_ps_pic:['SELECT','INSERT','UPDATE (user_id)'],
+ hd2_ps_weight:['SELECT','UPDATE (cancelled, completed)']
+};
 function privileges(text){
  const parts=text.match(/[A-Z_ ]+(?:\s*\([^)]*\))?(?=,|$)/gi)||[];
  return parts.map(p=>{const m=/^\s*([A-Z_ ]+?)(?:\s*\(([^)]*)\))?\s*$/i.exec(p);if(!m)throw Error('Grant rejected');return m[1].trim().toUpperCase()+(m[2]?' ('+m[2].replace(/`/g,'').split(',').map(v=>v.trim()).sort().join(', ')+')':'');});
@@ -27,6 +37,11 @@ function reviewOperationalGrants(rows,role){
   const m=/^GRANT (.+) ON (.+) TO /i.exec(value);
   if(!m||/WITH GRANT OPTION/i.test(value)){unsafe=true;continue;}
   const scope=m[2].replace(/`/g,'').replace(/\\_/g,'_').split('.');
+  if(scope.length===2&&scope[0]==='hdwork2'&&notePermissions&&Object.hasOwn(performanceSyncRead,scope[1])){
+   const allowed=(role.toLowerCase().includes('write')?performanceSyncWrite:performanceSyncRead)[scope[1]];
+   try{const ps=privileges(m[1]);if(!ps.length||ps.some(p=>!allowed.includes(p)))unsafe=true;}catch{unsafe=true;}
+   continue;
+  }
   if(scope[0]==='hdwork2'&&scope[1]==='hd2_performance_weights'&&notePermissions){
    const allowed=role.toLowerCase().includes('write')?['SELECT','UPDATE (done_weight, failed_weight, version)']:['SELECT'];
    try{const ps=privileges(m[1]);if(!ps.length||ps.some(p=>!allowed.includes(p)))unsafe=true;}catch{unsafe=true;}
