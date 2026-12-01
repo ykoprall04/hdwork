@@ -22,13 +22,14 @@ async function captureIncoming({c,event:e,botId}){
  if(!order){
   // Lock a possible in-flight delivery before checking the recorded message IDs.
   // An ACK committing first is visible to those locking reads. Otherwise retry.
-  // For uncertain terminal deliveries, require the reply to fall within the
-  // delivery window so historical failures do not keep unrelated replies pending.
+  // Use the current processing time to stop waiting when the lease expires.
+  // An uncertain terminal delivery must also overlap the original reply time.
   const [candidates]=await c.execute(`SELECT b.state,b.last_error_code FROM hd2_courier_outbox b
    WHERE b.bot_id=? AND b.telegram_message_id IS NULL
      AND JSON_UNQUOTE(JSON_EXTRACT(b.payload,'$.chat_id'))=?
      AND NULLIF(JSON_UNQUOTE(JSON_EXTRACT(b.payload,'$.telegram_thread_id')),'null')<=>?
      AND JSON_UNQUOTE(JSON_EXTRACT(b.payload,'$.thread_mode'))=?
+     AND b.lease_until_ms>UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000
      AND (b.state='SENDING' OR (b.state='DEAD' AND b.last_error_code IS NOT NULL
        AND b.lease_until_ms>=? AND b.created_at<TIMESTAMPADD(SECOND, ?, '1970-01-01 00:00:00')))
      AND (EXISTS (SELECT 1 FROM hd2_chat_messages m WHERE m.outbox_id=b.id
