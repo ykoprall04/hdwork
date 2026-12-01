@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const {beforeSendCode,beforeSendDelay,settlementState}=require('./delivery-state');
+const {beforeSendCode,uncertainRetryCode,networkRetryDelay,deliveryError,settlementState}=require('./delivery-state');
 const { eventEnvelope, outbound, digest, fail, messageId } = require('./contract');
 class MemoryStore {
   constructor({ botId, now = Date.now, maxEntries = 10000, maxAttempts = 5 } = {}) {
@@ -41,13 +41,13 @@ class MemoryStore {
     const record = this.outbox.get(id);
     if (!record || !body || typeof body.lease_token !== 'string' || !['sent', 'retry', 'failed'].includes(body.result)) throw fail(409);
     const ack = { lease_token: body.lease_token, result: body.result, telegram_message_id: body.result === 'sent' ? messageId(body.telegram_message_id) : null, error_code: body.result === 'sent' ? null : body.error_code, retry_after: body.retry_after ?? 0 };
-    if (![beforeSendCode, 'NETWORK', 'RATE_LIMIT', 'FORBIDDEN', 'BAD_REQUEST', 'UNKNOWN', 'ECONNRESET', 'ETIMEDOUT', null].includes(ack.error_code) || !Number.isInteger(ack.retry_after) || ack.retry_after < 0 || ack.retry_after > 300) throw fail();
+    if (![beforeSendCode, uncertainRetryCode, 'NETWORK', 'RATE_LIMIT', 'FORBIDDEN', 'BAD_REQUEST', 'UNKNOWN', 'ECONNRESET', 'ETIMEDOUT', null].includes(ack.error_code) || !Number.isInteger(ack.retry_after) || ack.retry_after < 0 || ack.retry_after > 300) throw fail();
     const hash = digest(ack);
     if (record.ack?.lease === body.lease_token) { if (record.ack.hash !== hash) throw fail(409); return { duplicate: true }; }
     if (record.status !== 'sending' || record.lease !== body.lease_token || record.until <= this.now()) throw fail(409);
     record.ack = { lease: body.lease_token, hash };
-    if (body.result === 'sent') { record.status = 'sent'; record.telegram_message_id = ack.telegram_message_id; }
-    else { record.last_error_code=ack.error_code; const state=settlementState(body.result,ack.error_code,record.attempts,this.maxAttempts); if(state==='QUEUED')this.retry(record,beforeSendDelay(ack.error_code,record.attempts)??ack.retry_after*1000);else record.status='dead'; }
+    if (body.result === 'sent') { record.status = 'sent'; record.last_error_code = null; record.telegram_message_id = ack.telegram_message_id; }
+    else { record.last_error_code=deliveryError(record.last_error_code,ack.error_code); const state=settlementState(body.result,ack.error_code,record.attempts,this.maxAttempts); if(state==='QUEUED')this.retry(record,networkRetryDelay(ack.error_code,record.attempts)??ack.retry_after*1000);else record.status='dead'; }
     return { duplicate: false };
   }
 }

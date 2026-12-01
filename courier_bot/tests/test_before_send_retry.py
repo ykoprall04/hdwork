@@ -28,12 +28,16 @@ class TelegramBeforeSendTests(unittest.TestCase):
                     telegram_transport().post(self.url, {})
         self.assertEqual(failure.exception.phase, 'TLS')
 
-    def test_response_timeout_is_uncertain_and_certificate_error_is_not_retryable(self):
-        with patch.object(http.client.HTTPSConnection, 'getresponse', side_effect=TimeoutError('fixture')):
-            with patch.object(http.client.HTTPSConnection, 'request'):
-                with self.assertRaises(TransportError) as failure:
-                    telegram_transport().post(self.url, {})
-        self.assertNotIsInstance(failure.exception, BeforeSendError)
+    def test_response_reset_and_timeout_are_temporary_and_uncertain(self):
+        for error in (ConnectionResetError(10054, 'fixture'), TimeoutError('fixture')):
+            with self.subTest(error=type(error)), patch.object(http.client.HTTPSConnection, 'getresponse', side_effect=error):
+                with patch.object(http.client.HTTPSConnection, 'request'):
+                    with self.assertRaises(TransportError) as failure:
+                        telegram_transport().post(self.url, {})
+                self.assertNotIsInstance(failure.exception, BeforeSendError)
+                self.assertTrue(failure.exception.transient_network)
+
+    def test_certificate_error_is_not_retryable(self):
         with patch.object(http.client.HTTPSConnection, 'connect', side_effect=ssl.SSLCertVerificationError('fixture')):
             with self.assertRaises(TransportError) as failure:
                 telegram_transport().post(self.url, {})

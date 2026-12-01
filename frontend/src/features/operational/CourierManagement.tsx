@@ -28,7 +28,7 @@ function age(value: string) {
   return hours < 24 ? `${hours} jam` : `${Math.floor(hours/24)} hari ${hours%24} jam`;
 }
 const kind = (key: string | null) => key?.split(':').slice(-1)[0]?.toUpperCase() || '—';
-const reason = (code: string | null) => ({NETWORK:'Gangguan jaringan · hasil tidak pasti', RATE_LIMIT:'Telegram membatasi pengiriman', BAD_REQUEST:'Telegram menolak permintaan', LEASE_EXPIRED:'Lease kedaluwarsa · hasil tidak pasti', HANDLER_FAILED:'Pemrosesan incoming gagal'}[code || ''] || code || '—');
+const reason = (code: string | null) => ({NETWORK_RETRY_UNCERTAIN:'Gangguan jaringan · hasil tidak pasti', NETWORK:'Gangguan jaringan · hasil tidak pasti', RATE_LIMIT:'Telegram membatasi pengiriman', BAD_REQUEST:'Telegram menolak permintaan', LEASE_EXPIRED:'Lease kedaluwarsa · hasil tidak pasti', HANDLER_FAILED:'Pemrosesan incoming gagal'}[code || ''] || code || '—');
 
 export default function CourierManagement() {
   const { user } = useAuth();
