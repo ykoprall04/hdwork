@@ -58,14 +58,32 @@ test('ordered inbox resumes existing retries and preserves late ACK and valid ch
     const [delivery] = await store.claim();
     assert.equal(delivery.payload.reply_to_message_id,'101');
 
+    const leaseEnd = Date.now()+5000;
+    await f.pool.execute('UPDATE hd2_courier_outbox SET lease_until_ms=? WHERE id=?',[leaseEnd,delivery.delivery_id]);
     const beforeAck = await submit('104','Synthetic reply before ACK','103');
-    await assert.rejects(processor.processNext(),{statusCode:503});
-    assert.equal((await state(beforeAck)).state,'PENDING');
+    assert.equal(await processor.processNext(),false);
+    assert.deepEqual(await state(beforeAck),{state:'PENDING',attempts:0,last_error_code:null});
+    const [[waiting]] = await f.pool.execute('SELECT due_ms FROM hd2_courier_inbox WHERE id=?',[beforeAck]);
+    assert.equal(Number(waiting.due_ms),leaseEnd);
+    now = leaseEnd-1;
+    assert.equal(await processor.processNext(),false);
     await store.settle(delivery.delivery_id,{lease_token:delivery.lease_token,result:'sent',telegram_message_id:'103'});
-    await f.pool.execute('UPDATE hd2_courier_outbox SET lease_until_ms=? WHERE id=?',[Date.now()-1000,delivery.delivery_id]);
-    now += 2000;
+    now = leaseEnd;
     assert.equal(await processor.processNext(),true);
+    assert.deepEqual(await state(beforeAck),{state:'PROCESSED',attempts:1,last_error_code:null});
     assert.equal(await chatCount('104'),1);
+
+    const unknown = await store.enqueue('fixture:uncertain',delivery.payload);
+    const uncertainLease = now+5000;
+    await f.pool.execute("UPDATE hd2_courier_outbox SET state='DEAD',last_error_code='NETWORK',lease_until_ms=? WHERE id=?",[uncertainLease,unknown]);
+    const unmatched = await submit('109','Synthetic unmatched reply while ACK is pending','999',Math.floor(now/1000));
+    assert.equal(await processor.processNext(),false);
+    assert.deepEqual(await state(unmatched),{state:'PENDING',attempts:0,last_error_code:null});
+    now = uncertainLease;
+    assert.equal(await processor.processNext(),true);
+    assert.deepEqual(await state(unmatched),{state:'IGNORED',attempts:1,last_error_code:null});
+    const [[unmatchedAudit]] = await f.pool.execute('SELECT action FROM hd2_audit WHERE inbox_id=?',[unmatched]);
+    assert.equal(unmatchedAudit.action,'UNKNOWN_REPLY_ANCHOR');
 
     const unrelated=await store.enqueue('fixture:expired',{...delivery.payload});
     const eventTime=Math.floor(Date.now()/1000)-5;

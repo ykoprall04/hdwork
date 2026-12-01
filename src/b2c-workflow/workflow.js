@@ -32,7 +32,8 @@ function createB2CProcessor({ store, config }) {
       }
     }
     if(settings.chatEnabled&&e.reply_to_message_id!==null){
-      const captured=await require('../chat/service').captureIncoming({c,event:e,botId:settings.botId});
+      const captured=await require('../chat/service').captureIncoming({c,event:e,botId:settings.botId,receivedMs:tx.receivedMs,now:tx.now});
+      if(captured?.disposition==='DEFERRED')return captured;
       if(!captured)return ignore('UNKNOWN_REPLY_ANCHOR');
       return {disposition:'PROCESSED'};
     }

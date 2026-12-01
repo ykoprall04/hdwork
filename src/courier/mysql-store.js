@@ -136,17 +136,25 @@ class MysqlStore {
     });
   }
   async processNext(handler) {
+    const receivedMs = "TIMESTAMPDIFF(MICROSECOND,'1970-01-01',created_at) DIV 1000 AS received_ms";
     let selected;
     try {
       return await this.transaction(async c => {
         const [[row]] = this.orderedInbox
-          ? await c.execute("SELECT id,payload,attempts,due_ms FROM hd2_courier_inbox WHERE bot_id=? AND state='PENDING'" + this.boundarySql + this.inboxFence + " ORDER BY received_seq LIMIT 1 FOR UPDATE", [this.botId, ...this.boundaryParams])
-          : await c.execute("SELECT id,payload,attempts FROM hd2_courier_inbox WHERE bot_id=? AND state='PENDING' AND due_ms<=?" + this.boundarySql + this.inboxFence + " ORDER BY due_ms,id LIMIT 1 FOR UPDATE SKIP LOCKED", [this.botId, this.now(), ...this.boundaryParams]);
+          ? await c.execute(`SELECT id,payload,attempts,due_ms,${receivedMs} FROM hd2_courier_inbox WHERE bot_id=? AND state='PENDING'` + this.boundarySql + this.inboxFence + " ORDER BY received_seq LIMIT 1 FOR UPDATE", [this.botId, ...this.boundaryParams])
+          : await c.execute(`SELECT id,payload,attempts,${receivedMs} FROM hd2_courier_inbox WHERE bot_id=? AND state='PENDING' AND due_ms<=?` + this.boundarySql + this.inboxFence + " ORDER BY due_ms,id LIMIT 1 FOR UPDATE SKIP LOCKED", [this.botId, this.now(), ...this.boundaryParams]);
         if (!row) return false;
         if (this.orderedInbox && Number(row.due_ms) > this.now()) return false;
         selected = row.id;
         logger().emit('INBOX_SELECTED',{correlationId:row.id,attempt:row.attempts+1,status:'PRECOMMIT'});
-        const result = await handler(json(row.payload), { connection: c, inboxId: row.id, enqueue: (key, payload) => this.enqueueOn(c, key, payload) });
+        const result = await handler(json(row.payload), {
+          connection: c, inboxId: row.id, receivedMs: Number(row.received_ms),
+          now: () => this.now(), enqueue: (key, payload) => this.enqueueOn(c, key, payload)
+        });
+        if (result?.disposition === 'DEFERRED') {
+          await c.execute('UPDATE hd2_courier_inbox SET due_ms=? WHERE id=? AND bot_id=?', [result.dueMs, row.id, this.botId]);
+          return false;
+        }
         const state = result?.disposition === 'IGNORED' ? 'IGNORED' : 'PROCESSED';
         await c.execute('UPDATE hd2_courier_inbox SET state=?,attempts=attempts+1,processed_at=UTC_TIMESTAMP(3) WHERE id=? AND bot_id=?', [state, row.id, this.botId]);
         return true;
