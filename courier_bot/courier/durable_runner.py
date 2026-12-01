@@ -3,7 +3,7 @@ import time
 import uuid
 import threading
 from pathlib import Path
-from .http import TransportError
+from .http import BeforeSendError, TransportError
 from .raw_log import logger, observe
 
 
@@ -285,6 +285,10 @@ class DurableCourier:
                 elif error.status == 429:
                     self.cooldown_until = self.clock() + max(1, error.retry_after)
                 code = {400: 'BAD_REQUEST', 403: 'FORBIDDEN', 429: 'RATE_LIMIT'}.get(error.status, 'NETWORK')
+                if telegram_called and isinstance(error, BeforeSendError):
+                    code = 'NETWORK_BEFORE_SEND'
+                    logger().emit('TELEGRAM_BEFORE_SEND_FAILURE', correlationId=correlation,
+                                  attempt=delivery.get('attempt', 0), phase=error.phase, reason=code)
                 result = {'result': 'failed' if error.status in (400, 403) else 'retry',
                           'error_code': code, 'retry_after': min(300, max(0, error.retry_after))}
                 if telegram_called and getattr(error, 'telegram_error', None):
