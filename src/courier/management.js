@@ -19,6 +19,9 @@ const destination = direction => direction === 'outgoing' ? '$.chat_id' : '$.eve
 const closedMarker = table => `COALESCE(${table}.state='DEAD' AND JSON_UNQUOTE(JSON_EXTRACT(${table}.administrative_closure,'$.type'))='ABANDONED_BY_OPERATOR' AND JSON_TYPE(JSON_EXTRACT(${table}.administrative_closure,'$.operator'))='STRING' AND JSON_UNQUOTE(JSON_EXTRACT(${table}.administrative_closure,'$.operator'))<>'',FALSE)`;
 const closed = closedMarker('q');
 const released = column => `COALESCE(JSON_TYPE(${column})='OBJECT',FALSE)`;
+// mysql2 returns SQL integer expressions as strings with bigNumberStrings enabled.
+const flag = value => Number(value)===1;
+const queueFlags = row => ({...row,closed:Number(flag(row.closed)),released:Number(flag(row.released))});
 const outgoingAvailable = (row, now) => !row.telegram_message_id && !(Number(row.lease_until_ms)>now);
 function confirmedRateLimit(row) {
   const rejection=json(row.telegram_error);
@@ -105,7 +108,7 @@ function createManagement({ readPool, writePool, env = process.env }) {
   async function withActions(direction, rows) {
     const managed = new Set(writerBots(env));
     const candidates = rows.filter(row => managed.has(row.botId) &&
-      (direction==='outgoing' ? ['QUEUED','DEAD'].includes(row.state) : !row.closed && ['PENDING','DEAD'].includes(row.state)));
+      (direction==='outgoing' ? ['QUEUED','DEAD'].includes(row.state) : !flag(row.closed) && ['PENDING','DEAD'].includes(row.state)));
     const actions = new Map();
     if (direction==='incoming') {
       for (const row of candidates) actions.set(row.id,['clear']);
@@ -124,15 +127,15 @@ function createManagement({ readPool, writePool, env = process.env }) {
       for (const row of outbox) {
         if (!outgoingAvailable(row,now)) continue;
         const allowed=[];
-        if (!row.closed && ['QUEUED','DEAD'].includes(row.state)) allowed.push('clear');
-        if (row.fifoHead && !json(row.fifo_release)) {
+        if (!flag(row.closed) && ['QUEUED','DEAD'].includes(row.state)) allowed.push('clear');
+        if (flag(row.fifoHead) && !json(row.fifo_release)) {
           allowed.push('release');
-          if (!row.closed && row.afterBoundary && row.routeEligible && confirmedRateLimit(row)) allowed.push('retry');
+          if (!flag(row.closed) && flag(row.afterBoundary) && flag(row.routeEligible) && confirmedRateLimit(row)) allowed.push('retry');
         }
         actions.set(row.id,allowed);
       }
     }
-    return rows.map(row=>({...row,actions:actions.get(row.id)||[]}));
+    return rows.map(row=>({...queueFlags(row),actions:actions.get(row.id)||[]}));
   }
 
   async function list(direction, input) {
@@ -175,7 +178,7 @@ function createManagement({ readPool, writePool, env = process.env }) {
     }
     const {closure,...detail}=row;
     const marker=json(closure);
-    return { ...detail, history, telegramError, closureOperator:row.closed?marker.operator:null };
+    return { ...queueFlags(detail), history, telegramError, closureOperator:flag(row.closed)?marker.operator:null };
   }
 
   async function lock(c,direction,id) {
@@ -192,7 +195,7 @@ function createManagement({ readPool, writePool, env = process.env }) {
 
   async function disposition(c, direction, id, action, actor, expected, preview, clearSuccessors) {
     const row = await lock(c,direction,id);
-    if (!row || (row.closed && action!=='release')) throw conflict('Antrean sudah ditutup atau berubah.');
+    if (!row || (flag(row.closed) && action!=='release')) throw conflict('Antrean sudah ditutup atau berubah.');
     const outgoing = direction === 'outgoing';
     if (outgoing ? !['DEAD','QUEUED'].includes(row.state) : !['DEAD','PENDING'].includes(row.state))
       throw conflict('Antrean aktif atau sudah selesai.');

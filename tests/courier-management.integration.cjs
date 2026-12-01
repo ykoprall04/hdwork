@@ -54,7 +54,7 @@ async function main() {
           if(!grant.startsWith('GRANT USAGE'))await setup.query(grant.replace(/@`localhost`$/,`@'${client.host}'`));
         }
       }
-      pools.push(mysql.createPool({...db,user:account,password:fixturePassword,database:'hdwork2'}));
+      pools.push(mysql.createPool({...db,user:account,password:fixturePassword,database:'hdwork2',supportBigNumbers:true,bigNumberStrings:true}));
     }
     const workerPool = mysql.createPool({...db,user:'root',database:'hdwork2'});
     pools.push(workerPool);
@@ -140,6 +140,8 @@ async function main() {
     await page.getByRole('button',{name:'SC-082727',exact:true}).first().waitFor();
     const initialQueue=await context.request.get(origin+'/api/operations/courier/outgoing/queue');
     const initialRows=(await initialQueue.json()).rows;
+    assert.equal(initialRows.find(row=>row.id===retry).closed,0);
+    assert.equal(initialRows.find(row=>row.id===retry).released,0);
     assert.deepEqual(initialRows.find(row=>row.id===retry).actions,['clear','release','retry']);
     assert.deepEqual(initialRows.find(row=>row.id===next).actions,['clear']);
     assert.equal(Number((await health.json()).held),2);
@@ -248,7 +250,10 @@ async function main() {
     await setup.execute("INSERT INTO hd2_courier_outbox(id,bot_id,idem_key,payload_hash,payload,state,due_ms,administrative_closure) VALUES (?,'fixture','fixture:legacy',REPEAT('b',64),?,'DEAD',0,?)",
       [legacy,JSON.stringify({...destination,reply_to_message_id:'999'}),JSON.stringify({type:'ABANDONED_BY_OPERATOR',operator:'fixture'})]);
     const legacyHistory=await context.request.get(origin+'/api/operations/courier/outgoing/queue?history=true&status=CLOSED');
-    assert.deepEqual((await legacyHistory.json()).rows.find(row=>row.id===legacy).actions,[]);
+    const legacyRow=(await legacyHistory.json()).rows.find(row=>row.id===legacy);
+    assert.equal(legacyRow.closed,1);
+    assert.equal(legacyRow.released,0);
+    assert.deepEqual(legacyRow.actions,[]);
     const legacyDetail=await context.request.get(origin+'/api/operations/courier/outgoing/queue/'+legacy);
     const legacyMessage=await legacyDetail.json();
     assert.equal(legacyMessage.originalMessage,destination.text);
