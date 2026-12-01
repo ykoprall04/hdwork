@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Mock,[switch]$DryRun,[switch]$DatabasePrerequisitesVerified,[switch]$KeepPrevious,[string]$ChatMediaDirectory)
+param([switch]$Mock,[switch]$DryRun,[switch]$DatabasePrerequisitesVerified,[switch]$KeepPrevious,[string]$ChatMediaDirectory,[string]$CourierManagementRetryNotBefore)
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskNames=@('HDWork2-Web','HDWork2-Web-Standby','HDWork2-Web-Rollback')
@@ -76,7 +76,7 @@ function StartupStopped($state,[string]$expectedSha,[string]$attemptId=''){retur
 function WebPath([string]$path){
  $p=$path.Replace('\','/')
  if($p -ceq 'src/b2c-workflow/order-network.js'){return $true}
- if($p -cin @('contracts/b2c-commands.json','contracts/workspace-commands.json','src/courier/contract.js')){return $true}
+ if($p -cin @('contracts/b2c-commands.json','contracts/workspace-commands.json','src/courier/contract.js','src/courier/management.js')){return $true}
  if($DatabasePrerequisitesVerified -and $p -match '^database/.*\.sql$'){return $false}
  if($p -match '^(src/courier/|src/b2c-workflow/|src/config/production-courier\.js$|courier[-_]|courier_bot/|contracts/|docs/|tests/|scripts/hdwork-web-update\.ps1$|hdwork-update\.cmd$)'){return $false}
  if($p -match '(^|/)(migrations?|schema)(/|\.|$)|\.sql$|operational-grants\.js$|(^|/)\.env'){Fail 'WEB_UPDATE_DATABASE_OR_SECRET_CHANGE_REQUIRES_REVIEW'}
@@ -106,30 +106,39 @@ function StageWebSource([string]$target,[string[]]$paths,[string]$payload,[strin
   & tar.exe -xf $archive -C $payload
   if($LASTEXITCODE -ne 0){Fail 'WEB_SOURCE_EXTRACT_FAILED'}
  }
- if($paths -ccontains 'src/courier/contract.js'){
-  $staged=Join-Path $payload 'src/courier/contract.js'
-  $expected=(InvokeGit @('rev-parse',($target+':src/courier/contract.js'))).Trim()
-  Need ((Test-Path -LiteralPath $staged -PathType Leaf) -and (InvokeGit @('hash-object','--path=src/courier/contract.js',$staged)).Trim() -ceq $expected) 'WEB_STAGED_COURIER_CONTRACT_MISMATCH'
+ foreach($relative in @('src/courier/contract.js','src/courier/management.js')){
+  if($paths -cnotcontains $relative){continue}
+  $staged=Join-Path $payload $relative
+  $expected=(InvokeGit @('rev-parse',($target+':'+$relative))).Trim()
+  $code=if($relative -ceq 'src/courier/contract.js'){'WEB_STAGED_COURIER_CONTRACT_MISMATCH'}else{'WEB_STAGED_COURIER_MANAGEMENT_MISMATCH'}
+  Need ((Test-Path -LiteralPath $staged -PathType Leaf) -and (InvokeGit @('hash-object',('--path='+$relative),$staged)).Trim() -ceq $expected) $code
  }
 }
-function StageChatMediaEnvironment($web,[string]$payload){
+function StageWebEnvironment($web,[string]$payload){
  $relative='service/environment.json'
  $source=Join-Path $web.Runtime $relative
  $pin=$web.Config.sourceHashes.PSObject.Properties[$relative]
  Need ($pin -and (Hash $source) -ceq $pin.Value) 'WEB_RUNTIME_ENVIRONMENT_DRIFT'
  $settings=Get-Content -LiteralPath $source -Raw|ConvertFrom-Json
  Need ($settings.HDWORK2_LIVE_CHAT_ENABLED -ceq 'true') 'WEB_LIVE_CHAT_PREREQUISITE_MISSING'
- $media=(Get-Item -LiteralPath $ChatMediaDirectory).FullName
- foreach($servedRoot in @($web.Runtime,$root,$settings.LOCAL_WEB_DIST)|Where-Object {$_}){
-  $prefix=[IO.Path]::GetFullPath($servedRoot).TrimEnd('\','/')+'\'
-  Need (-not ($media+'\').StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) 'WEB_CHAT_MEDIA_INSIDE_SERVED_ROOT'
+ if($ChatMediaDirectory){
+  $media=(Get-Item -LiteralPath $ChatMediaDirectory).FullName
+  foreach($servedRoot in @($web.Runtime,$root,$settings.LOCAL_WEB_DIST)|Where-Object {$_}){
+   $prefix=[IO.Path]::GetFullPath($servedRoot).TrimEnd('\','/')+'\'
+   Need (-not ($media+'\').StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) 'WEB_CHAT_MEDIA_INSIDE_SERVED_ROOT'
+  }
+  foreach($directory in @($media,(Join-Path $media 'requests'),(Join-Path $media 'outgoing'))){
+   $item=Get-Item -LiteralPath $directory
+   Need ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'WEB_CHAT_MEDIA_DIRECTORY_REJECTED'
+  }
+  $settings|Add-Member -NotePropertyName HDWORK2_CHAT_MEDIA_DIR -NotePropertyValue $media -Force
+  $settings|Add-Member -NotePropertyName HDWORK2_CHAT_PHOTOS_ENABLED -NotePropertyValue 'true' -Force
  }
- foreach($directory in @($media,(Join-Path $media 'requests'),(Join-Path $media 'outgoing'))){
-  $item=Get-Item -LiteralPath $directory
-  Need ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'WEB_CHAT_MEDIA_DIRECTORY_REJECTED'
+ if($CourierManagementRetryNotBefore){
+  Need ($settings.HDWORK2_COURIER_WRITER_V2_BOTS_JSON -and @($settings.HDWORK2_COURIER_WRITER_V2_BOTS_JSON | ConvertFrom-Json | Where-Object {$_}).Count -gt 0) 'WEB_COURIER_WRITER_V2_REQUIRED'
+  SetJsonProperty $settings 'HDWORK2_COURIER_MANAGEMENT_ENABLED' 'true'
+  SetJsonProperty $settings 'HDWORK2_COURIER_MANAGEMENT_RETRY_NOT_BEFORE' $CourierManagementRetryNotBefore
  }
- $settings|Add-Member -NotePropertyName HDWORK2_CHAT_MEDIA_DIR -NotePropertyValue $media -Force
- $settings|Add-Member -NotePropertyName HDWORK2_CHAT_PHOTOS_ENABLED -NotePropertyValue 'true' -Force
  if($payload){SaveJson (Join-Path $payload $relative) $settings}
 }
 function RequiredWebSource($web,[string]$target,[string]$relative){
@@ -169,7 +178,8 @@ function UpdateAttemptRecord([string]$path,[string]$attemptId,[string]$role,[str
 function MockTests{
  $n=0
  foreach($p in @('frontend/src/App.tsx','server.js','src/operations/routes.js','package-lock.json')){Need ([bool](WebPath $p)) 'MOCK_WEB_CLASSIFICATION_FAILED';$n++}
- foreach($p in @('src/courier/groups.js','src/b2c-workflow/workflow.js','courier_bot/courier/groups.py','contracts/other.json','docs/release.md','tests/web.test.js','scripts/hdwork-web-update.ps1')){Need (-not (WebPath $p)) 'MOCK_COMPONENT_ISOLATION_FAILED';$n++}
+ Need (WebPath 'src/courier/management.js') 'MOCK_COURIER_MANAGEMENT_WEB_PATH_MISSING';$n++
+ foreach($p in @('src/courier/mysql-store.js','src/courier/route-fence.js','src/courier/groups.js','src/b2c-workflow/workflow.js','courier_bot/courier/groups.py','contracts/other.json','docs/release.md','tests/web.test.js','scripts/hdwork-web-update.ps1')){Need (-not (WebPath $p)) 'MOCK_COMPONENT_ISOLATION_FAILED';$n++}
  foreach($p in @('contracts/b2c-commands.json','contracts/workspace-commands.json')){Need (WebPath $p) 'MOCK_WEB_CONTRACT_EXCLUDED';$n++}
  Need (WebPath 'src/b2c-workflow/order-network.js') 'MOCK_VLAN_HELPER_EXCLUDED';$n++
  Need (-not(WebPath 'src/b2c-workflow/commands.js')) 'MOCK_COMMAND_PARSER_EXPOSED';$n++
@@ -194,6 +204,22 @@ function MockTests{
   Need ((RollbackHealthFailureState 'Running' $true) -eq 'ROLLED_BACK_WEB_READY_HEALTH_FAILED_TASK_PRESERVED') 'MOCK_READY_OLD_TASK_NOT_PRESERVED';$n++;Need ($null -eq (RollbackHealthFailureState 'Disabled' $false)) 'MOCK_FAILED_ROLLBACK_MISLABELED_PRESERVED';$n++
   Need (TaskHandoffIdle 'Ready' $false) 'MOCK_IDLE_WEB_TASK_NOT_ACCEPTED';$n++;Need (-not(TaskHandoffIdle 'Running' $false)) 'MOCK_RUNNING_WEB_TASK_ACCEPTED_AS_IDLE';$n++;Need ((HealthFailureCode 'ECONNREFUSED') -eq 'WEB_HEALTH_FAILED_ECONNREFUSED') 'MOCK_REFUSED_HEALTH_CODE_LOST';$n++;Need ((HealthFailureCode 'certificate validation failed') -eq 'WEB_HEALTH_FAILED_HEALTH_PROBE_FAILED') 'MOCK_PERMANENT_HEALTH_CODE_MISCLASSIFIED';$n++
  }finally{Remove-Item -LiteralPath $tmp -Recurse -Force}
+ $fixture=Join-Path ([IO.Path]::GetTempPath()) ('hdwork-web-courier-mock-'+[Guid]::NewGuid().ToString('N'))
+ try{
+  [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'service'))
+  $envPath=Join-Path $fixture 'service/environment.json'
+  SaveJson $envPath @{HDWORK2_LIVE_CHAT_ENABLED='true';HDWORK2_COURIER_WRITER_V2_BOTS_JSON='["fixture"]'}
+  $web=@{Runtime=$fixture;Config=[pscustomobject]@{sourceHashes=[pscustomobject]@{'service/environment.json'=(Hash $envPath)}}}
+  $CourierManagementRetryNotBefore='2020-01-01T00:00:00.000Z'
+  $stage=Join-Path $fixture 'payload'
+  [void][IO.Directory]::CreateDirectory($stage)
+  StageWebEnvironment $web $stage
+  $staged=Get-Content -LiteralPath (Join-Path $stage 'service/environment.json') -Raw|ConvertFrom-Json
+  Need ($staged.HDWORK2_COURIER_MANAGEMENT_ENABLED -ceq 'true' -and $staged.HDWORK2_COURIER_MANAGEMENT_RETRY_NOT_BEFORE -ceq $CourierManagementRetryNotBefore -and (Hash $envPath) -ceq $web.Config.sourceHashes.'service/environment.json') 'MOCK_COURIER_ENV_STAGE_FAILED';$n++
+  $sources=@('src/courier/management.js','src/courier/mysql-store.js','courier_bot/courier/__main__.py'|Where-Object {WebPath $_})
+  StageWebSource (InvokeGit @('rev-parse','HEAD')).Trim() $sources $stage (Join-Path $fixture 'source.tar')
+  Need ($sources.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $stage 'src/courier/management.js'))) 'MOCK_COURIER_WEB_PACKAGE_FAILED';$n++
+ }finally{if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture -Recurse -Force}}
  Write-Output ('MOCK_PASS checks='+$n+' webRuntimeChanged=false courierTouched=false')
 }
 function GetActiveWeb{
@@ -264,11 +290,16 @@ function PrunePrevious([string]$releaseRoot,[string]$currentRelease){
 }
 function Elevate{
  $exe=(Get-Process -Id $PID).Path;$arguments='-NoLogo -NoProfile -ExecutionPolicy Bypass -File "'+$PSCommandPath+'"';if($DryRun){$arguments+=' -DryRun'};if($DatabasePrerequisitesVerified){$arguments+=' -DatabasePrerequisitesVerified'};if($KeepPrevious){$arguments+=' -KeepPrevious'}
+ if($CourierManagementRetryNotBefore){$arguments+=' -CourierManagementRetryNotBefore '+$CourierManagementRetryNotBefore}
  if($ChatMediaDirectory){$arguments+=' -ChatMediaDirectory "'+$ChatMediaDirectory+'"'}
  $p=Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $root -Verb RunAs -PassThru -Wait;exit $p.ExitCode
 }
 function Main{
  if($Mock){MockTests;return}
+ if($CourierManagementRetryNotBefore){
+  $parsed=[DateTimeOffset]::MinValue
+  Need ($DatabasePrerequisitesVerified -and [DateTimeOffset]::TryParseExact($CourierManagementRetryNotBefore,"yyyy-MM-dd'T'HH:mm:ss.fff'Z'",[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal,[ref]$parsed)) 'WEB_COURIER_MANAGEMENT_PREREQUISITES_REQUIRED'
+ }
  if($ChatMediaDirectory){Need ($ChatMediaDirectory -match '^[A-Za-z]:\\[^"\r\n]*[^\\"]$') 'WEB_CHAT_MEDIA_DIRECTORY_REJECTED'}
  if(-not $DryRun -and -not (IsAdmin)){Elevate}
  if(-not $DryRun){Need (IsAdmin) 'RUN_AS_ADMINISTRATOR'}
@@ -280,22 +311,42 @@ function Main{
  $localHead=(InvokeGit @('rev-parse','HEAD')).Trim();$target=(InvokeGit @('rev-parse',$(if($DryRun){'origin/main'}else{'FETCH_HEAD'}))).Trim()
  if(-not $DryRun -and $target -ne $localHead){InvokeGit @('pull','--ff-only','origin','main')|Out-Null;$target=(InvokeGit @('rev-parse','HEAD')).Trim()}
  $script:WebUpdatePhase='READ_ACTIVE_WEB_TASK';Write-Output 'READING_ACTIVE_WEB_TASK';$web=GetActiveWeb;$activeCommit=if($web.Config.webTargetCommit){[string]$web.Config.webTargetCommit}else{[string]$web.Config.targetCommit};$ancestor=& git -C $root merge-base --is-ancestor $activeCommit $target;if($LASTEXITCODE -ne 0){Fail 'ACTIVE_WEB_PIN_NOT_ANCESTOR_OF_MAIN'}
- $changed=@((InvokeGit @('diff','--name-only',($activeCommit+'..'+$target))).Split([Environment]::NewLine,[StringSplitOptions]::RemoveEmptyEntries));$webPaths=@();foreach($p in $changed){if($p -ceq 'src/config/operational-grants.js' -and $DatabasePrerequisitesVerified){Need (ReviewedGrantInstalled $web $target $p) 'WEB_REVIEWED_GRANT_NOT_INSTALLED_OR_PINNED';Write-Output 'WEB_REVIEWED_GRANT_ALREADY_INSTALLED';continue};if(WebPath $p){$webPaths+=,$p}}
+ $changed=@((InvokeGit @('diff','--name-only',($activeCommit+'..'+$target))).Split([Environment]::NewLine,[StringSplitOptions]::RemoveEmptyEntries))
+ $webPaths=@()
+ foreach($p in $changed){
+  if($p -ceq 'src/config/operational-grants.js' -and $DatabasePrerequisitesVerified){
+   if(ReviewedGrantInstalled $web $target $p){Write-Output 'WEB_REVIEWED_GRANT_ALREADY_INSTALLED';continue}
+   Need ($changed -ccontains 'src/courier/management.js') 'WEB_REVIEWED_GRANT_NOT_INSTALLED_OR_PINNED'
+   $webPaths+=,$p
+   continue
+  }
+  if(WebPath $p){$webPaths+=,$p}
+ }
  $webPaths=@(@($webPaths)+@(RequiredVlanHelper $web $target)+@(RequiredWebContracts $web $target)|Sort-Object -Unique)
  if($ChatMediaDirectory){
   & git.exe -C $root cat-file -e ($target+':src/chat/photos.js') 2>$null
   Need ($LASTEXITCODE -eq 0) 'WEB_CHAT_PHOTOS_SOURCE_MISSING'
-  StageChatMediaEnvironment $web ''
+ }
+ if($CourierManagementRetryNotBefore){
+  Need ($activeCommit -ceq $target) 'WEB_COURIER_MANAGEMENT_BRIDGE_REQUIRED'
+  Need (ReviewedGrantInstalled $web $target 'src/config/operational-grants.js') 'WEB_REVIEWED_GRANT_NOT_INSTALLED_OR_PINNED'
+  $webPaths=@(@($webPaths)+@(RequiredWebSource $web $target 'src/courier/management.js')|Sort-Object -Unique)
+  Need ($webPaths -cnotcontains 'src/courier/management.js') 'WEB_COURIER_MANAGEMENT_BRIDGE_REQUIRED'
+ }
+ if($ChatMediaDirectory -or $CourierManagementRetryNotBefore){
+  StageWebEnvironment $web ''
   $webPaths+=,'service/environment.json'
  }
  if($DryRun){
-  if($webPaths -ccontains 'src/courier/contract.js'){
+  $courierWebSources=@($webPaths | Where-Object {$_ -cin @('src/courier/contract.js','src/courier/management.js')})
+  if($courierWebSources.Count){
    $tempRoot=(Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
    $stage=Join-Path $tempRoot ('hdwork-web-contract-'+[Guid]::NewGuid().ToString('N'))
    [void][IO.Directory]::CreateDirectory($stage)
    try{
-    StageWebSource $target @('src/courier/contract.js') $stage (Join-Path $stage 'source.tar')
-    Write-Output 'WEB_STAGED_COURIER_CONTRACT_MATCH'
+    StageWebSource $target $courierWebSources $stage (Join-Path $stage 'source.tar')
+    if($courierWebSources -ccontains 'src/courier/contract.js'){Write-Output 'WEB_STAGED_COURIER_CONTRACT_MATCH'}
+    if($courierWebSources -ccontains 'src/courier/management.js'){Write-Output 'WEB_STAGED_COURIER_MANAGEMENT_MATCH'}
    }finally{
     $resolved=(Resolve-Path -LiteralPath $stage).ProviderPath
     if($resolved -ceq $stage -and (Split-Path -Parent $resolved) -ieq $tempRoot){Remove-Item -LiteralPath $resolved -Recurse -Force}
@@ -317,7 +368,7 @@ function DeployWeb($web,[string]$target,[string[]]$paths){
  $script:WebUpdatePhase='WEB_SOURCE_ARCHIVE'
  $sourcePaths=@($paths|Where-Object {$_ -cne 'service/environment.json'})
  StageWebSource $target $sourcePaths $payload (Join-Path $release 'source.tar')
- if($ChatMediaDirectory){StageChatMediaEnvironment $web $payload}
+ if($ChatMediaDirectory -or $CourierManagementRetryNotBefore){StageWebEnvironment $web $payload}
  $frontendChanged=@($paths|Where-Object{$_ -like 'frontend/*'}).Count -gt 0
  if($frontendChanged){$script:WebUpdatePhase='WEB_FRONTEND_BUILD';$envPath=Join-Path $runtime 'service/environment.json';$envMap=Get-Content -LiteralPath $envPath -Raw|ConvertFrom-Json;$env:VITE_API_BASE_URL=[string]$envMap.HDWORK2_PUBLIC_ORIGIN;& node (Join-Path $root 'scripts/build-operational-frontend.js') --build;if($LASTEXITCODE -ne 0){Fail 'WEB_FRONTEND_BUILD_FAILED'};$script:WebUpdatePhase='WEB_FRONTEND_PACKAGE_COPY';$dist=Join-Path $root 'frontend/dist';Get-ChildItem -LiteralPath $dist -File -Recurse|Where-Object{$_.Name -ne 'release-manifest.json'}|ForEach-Object{$rel='frontend/dist/'+(RelativePath $dist $_.FullName);$to=Join-Path $payload $rel;[void][IO.Directory]::CreateDirectory((Split-Path -Parent $to));Copy-Item -LiteralPath $_.FullName -Destination $to}}
  $script:WebUpdatePhase='WEB_RELEASE_ENTRY_HASHES';$entries=@();$all=@($paths);if($frontendChanged){$payloadDist=Join-Path $payload 'frontend/dist';$all+=@(Get-ChildItem -LiteralPath $payloadDist -File -Recurse|ForEach-Object{'frontend/dist/'+(RelativePath $payloadDist $_.FullName)})};$all=@($all|Sort-Object -Unique)

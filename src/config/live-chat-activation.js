@@ -17,6 +17,10 @@ function profiles(env){
  for(const key of ['HDWORK2_LIVE_CHAT_ENABLED','HDWORK2_SYSTEM_MONITORING_ENABLED','HDWORK2_COURIER_FIFO_ENABLED'])if(env[key]!==undefined&&!['true','false'].includes(env[key]))throw Error('LIVE_CHAT_INVALID_FLAG');
  if(env.HDWORK2_LIVE_CHAT_ENABLED==='true'&&env.HDWORK2_SYSTEM_MONITORING_ENABLED!=='true')throw Error('LIVE_CHAT_REQUIRES_SYSTEM_MONITORING');
  if(env.HDWORK2_COURIER_FIFO_ENABLED==='true'&&env.HDWORK2_LIVE_CHAT_ENABLED!=='true')throw Error('FIFO_REQUIRES_LIVE_CHAT');
+ if(env.HDWORK2_COURIER_MANAGEMENT_ENABLED==='true'){
+  if(!writerBots.length)throw Error('COURIER_MANAGEMENT_REQUIRES_WRITER_V2');
+  return {read:'courierManagementRead',write:'courierManagementWrite'};
+ }
  return env.HDWORK2_LIVE_CHAT_ENABLED==='true'?{read:'chatRead',write:env.HDWORK2_COURIER_FIFO_ENABLED==='true'||writerBots.length?'chatWriteFifo':'chatWrite'}:env.HDWORK2_SYSTEM_MONITORING_ENABLED==='true'?{read:'systemRead',write:'systemWrite'}:{read:'read',write:'write'};
 }
 async function preflight({reader,writer,env}){
@@ -24,7 +28,7 @@ async function preflight({reader,writer,env}){
  for(const [pool,role]of [[reader,selected.read],[writer,selected.write]]){
   const [[identity]]=await pool.query('SELECT CURRENT_USER() AS account,DATABASE() AS db');
   if(identity.db!=='hdwork2'||identity.account!==(pool===reader?'hdwork_ops_read':'hdwork_ops_write')+'@localhost')throw Error('LIVE_CHAT_POOL_IDENTITY_REJECTED');
-  const [grants]=await pool.query('SHOW GRANTS FOR CURRENT_USER');if(!review(grants,role).ok)throw Error('LIVE_CHAT_GRANTS_REJECTED');
+  const [grants]=await pool.query('SHOW GRANTS FOR CURRENT_USER');if(!review(grants,role,{courierManagementTransition:true}).ok)throw Error('LIVE_CHAT_GRANTS_REJECTED');
  }
  if(env.HDWORK2_SYSTEM_MONITORING_ENABLED==='true'){
   await reader.execute('SELECT component,status,checked_at FROM hd2_system_state LIMIT 0');

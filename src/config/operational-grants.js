@@ -12,6 +12,14 @@ const chatWrite={...systemWrite,users:['SELECT (id, is_active, name, role, usern
 const chatCourier={...systemCourier,hd2_chat_messages:['SELECT','INSERT']};
 const policies={chatRead,chatWrite,courierChat:{...courier,...chatCourier,hd2_courier_outbox:['SELECT (id, telegram_message_id)']},courierSendChat:{...courierSend,...chatCourier},read,write,courier,courierSend,trialWrite,systemRead,systemWrite,courierSystem:{...courier,...systemCourier},courierSendSystem:{...courierSend,...systemCourier}};
 for(const name of ['chatWrite','courierSendChat'])policies[name+'Fifo']={...policies[name],hd2_courier_lanes:['SELECT','INSERT','UPDATE']};
+policies.courierManagementRead={...chatRead,
+ hd2_courier_inbox:['SELECT (administrative_closure, attempts, bot_id, created_at, id, last_error_code, payload, state)'],
+ hd2_courier_outbox:['SELECT (administrative_closure, attempts, bot_id, conversation_key, conversation_seq, created_at, delivered_at, due_ms, fifo_release, id, idem_key, last_error_code, lease_until_ms, payload, state, telegram_message_id)']
+};
+policies.courierManagementWrite={...policies.chatWriteFifo,
+ hd2_courier_inbox:['SELECT (administrative_closure, attempts, bot_id, created_at, id, payload, state)','UPDATE (administrative_closure, state)'],
+ hd2_courier_outbox:['SELECT','INSERT','UPDATE (administrative_closure, attempts, due_ms, fifo_release, id, lease_token, lease_until_ms, state)']
+};
 const performanceSyncRead = {
  hd2_ps_config:['SELECT'],hd2_ps_run:['SELECT'],hd2_ps_count:['SELECT'],hd2_ps_pic:['SELECT'],hd2_ps_weight:['SELECT']
 };
@@ -26,11 +34,13 @@ function privileges(text){
  const parts=text.match(/[A-Z_ ]+(?:\s*\([^)]*\))?(?=,|$)/gi)||[];
  return parts.map(p=>{const m=/^\s*([A-Z_ ]+?)(?:\s*\(([^)]*)\))?\s*$/i.exec(p);if(!m)throw Error('Grant rejected');return m[1].trim().toUpperCase()+(m[2]?' ('+m[2].replace(/`/g,'').split(',').map(v=>v.trim()).sort().join(', ')+')':'');});
 }
-function reviewOperationalGrants(rows,role){
+function reviewOperationalGrants(rows,role,{courierManagementTransition=false}={}){
+ const transition=courierManagementTransition&&{chatRead:'courierManagementRead',chatWriteFifo:'courierManagementWrite'}[role];
+ const alternatives=transition?policies[transition]:null;
  const policy=policies[role];if(!policy)throw Error('Pool role rejected');
  // Notes are additive: accept their exact backend grants without making an
  // unapplied notes migration prevent existing Web/Courier pools from starting.
- const notePermissions=role.toLowerCase().includes('courier')?null:role.toLowerCase().includes('write')?['SELECT','INSERT','UPDATE']:['SELECT'];
+ const notePermissions=role.toLowerCase().startsWith('courier')&&!role.startsWith('courierManagement')?null:role.toLowerCase().includes('write')?['SELECT','INSERT','UPDATE']:['SELECT'];
  const found=Object.fromEntries(Object.keys(policy).map(t=>[t,new Set()]));let unsafe=false;
  for(const row of rows){
   const value=String(Object.values(row)[0]);if(/WITH GRANT OPTION/i.test(value)){unsafe=true;continue;}if(/^GRANT USAGE ON \*\.\* TO /i.test(value))continue;
@@ -61,12 +71,24 @@ function reviewOperationalGrants(rows,role){
    try{const ps=privileges(m[1]);if(!ps.length||ps.some(p=>!allowed.includes(p)))unsafe=true;}catch{unsafe=true;}
    continue;
   }
-  if(scope[0]!=='hdwork2'||!Object.hasOwn(policy,scope[1])){unsafe=true;continue;}
+  if(scope[0]!=='hdwork2'||(!Object.hasOwn(policy,scope[1])&&!Object.hasOwn(alternatives||{},scope[1]))){unsafe=true;continue;}
   let permissions;try{permissions=privileges(m[1]);}catch{unsafe=true;continue;}
   if(!permissions.length){unsafe=true;continue;}
-  for(const p of permissions){if(!policy[scope[1]].includes(p))unsafe=true;found[scope[1]].add(p);}
+  const table=scope[1];
+  const actual=found[table]??=new Set();
+  for(const p of permissions)actual.add(p);
  }
- const missing=Object.entries(policy).flatMap(([t,ps])=>ps.filter(p=>!found[t].has(p)).map(p=>t+':'+p));
+ const missing=[];
+ for(const [table,actual] of Object.entries(found)){
+  const expected=policy[table]||[];
+  const expanded=alternatives?.[table]||expected;
+  const matches=values=>values.length===actual.size&&values.every(p=>actual.has(p));
+  if(matches(expected)||matches(expanded))continue;
+  if([...actual].some(p=>!expected.includes(p)&&!expanded.includes(p)))unsafe=true;
+  const absent=expected.filter(p=>!actual.has(p));
+  if(absent.length)missing.push(...absent.map(p=>table+':'+p));
+  else unsafe=true;
+ }
  return {ok:!unsafe&&!missing.length,role,unsafe,missing};
 }
 module.exports={policies,privileges,reviewOperationalGrants};

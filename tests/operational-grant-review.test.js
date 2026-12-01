@@ -22,3 +22,15 @@ test('feedback read grants expose delivery metadata without payloads or settleme
  const valid=rows('read');for(const table of ['hd2_courier_outbox','hd2_web_requests'])assert.equal(reviewOperationalGrants([...valid,{grant:`GRANT SELECT ON hdwork2.${table} TO synthetic`}],'read').ok,false);
  const columns=policies.read.hd2_courier_outbox.join(' ');assert.ok(!columns.includes('payload'));assert.ok(!columns.includes('lease_token'));assert.ok(columns.includes('state'));
 });
+test('Courier management bridge accepts the exact grant delta per table while activation requires all grants',()=>{
+ const transition={courierManagementTransition:true};
+ for(const [base,expanded] of [['chatRead','courierManagementRead'],['chatWriteFifo','courierManagementWrite']]){
+  const before=rows(base),after=rows(expanded),table=' ON hdwork2.hd2_courier_outbox ';
+  const partial=[...before.filter(row=>!row.grant.includes(table)),after.find(row=>row.grant.includes(table))];
+  for(const grants of [before,partial,after])assert.ok(reviewOperationalGrants(grants,base,transition).ok);
+  assert.equal(reviewOperationalGrants(after,base).ok,false);
+  assert.equal(reviewOperationalGrants(before,expanded,transition).ok,false);
+  assert.equal(reviewOperationalGrants(after,expanded,transition).ok,true);
+  assert.equal(reviewOperationalGrants([...after,{grant:'GRANT DELETE ON hdwork2.hd2_courier_inbox TO synthetic'}],base,transition).ok,false);
+ }
+});
