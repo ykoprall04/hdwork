@@ -289,6 +289,10 @@ class DurableCourier:
                     code = 'NETWORK_BEFORE_SEND'
                     logger().emit('TELEGRAM_BEFORE_SEND_FAILURE', correlationId=correlation,
                                   attempt=delivery.get('attempt', 0), phase=error.phase, reason=code)
+                elif telegram_called and error.status == 0 and error.transient_network:
+                    code = 'NETWORK_RETRY_UNCERTAIN'
+                    logger().emit('TELEGRAM_UNCERTAIN_NETWORK_FAILURE', correlationId=correlation,
+                                  attempt=delivery.get('attempt', 0), phase=getattr(error, 'phase', 'UNKNOWN'), reason=code)
                 result = {'result': 'failed' if error.status in (400, 403) else 'retry',
                           'error_code': code, 'retry_after': min(300, max(0, error.retry_after))}
                 if telegram_called and getattr(error, 'telegram_error', None):

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 from courier.journal import Journal
-from courier.http import BeforeSendError, TransportError
+from courier.http import TransportError
 from courier.durable_runner import DurableCourier
 from courier.clients import InternalClient
 from courier.lock import PollingLock
@@ -68,16 +68,16 @@ class FifoAckTests(unittest.TestCase):
         item=job();self.j.begin_delivery(item,strict=True);self.j.delivery_result(item,{'result':'retry','error_code':'RATE_LIMIT','retry_after':2});old=self.j.next_ack(independent=True)
         fresh=copy.deepcopy(item);fresh['lease_token']='10000003-1000-4000-8000-000000000001';self.j.begin_delivery(fresh,strict=True);self.j.delivery_result(fresh,{'result':'sent','telegram_message_id':'100'})
         self.assertFalse(self.j.finish_ack(old));self.assertEqual(self.j.defer_ack(old,max_attempts=8),'SUPERSEDED');self.assertEqual(json.loads(self.j.next_ack(independent=True)['ack'])['lease_token'],fresh['lease_token'])
-    def test_before_send_retry_uses_fresh_lease_and_preserves_ack_history(self):
+    def test_uncertain_network_retry_uses_fresh_lease_and_preserves_ack_history(self):
         initial = job()
         fresh = {**initial, 'attempt': 2, 'lease_token': B}
         r, tg, api = self.runner(lambda *_: {'ok': True})
         api.claim.side_effect = [[initial], [fresh]]
-        tg.send.side_effect = [BeforeSendError('TLS'), 100]
+        tg.send.side_effect = [TransportError(transient_network=True), 100]
         try:
             r.run_once()
             previous = self.j.next_ack(independent=True)
-            self.assertEqual(json.loads(previous['ack'])['result']['error_code'], 'NETWORK_BEFORE_SEND')
+            self.assertEqual(json.loads(previous['ack'])['result']['error_code'], 'NETWORK_RETRY_UNCERTAIN')
             self.wait_result(r)
             r.run_once()
             self.assertEqual(tg.send.call_count, 2)
@@ -87,10 +87,10 @@ class FifoAckTests(unittest.TestCase):
         finally:
             r.close()
 
-    def test_before_send_evidence_is_consumed_before_next_network_attempt(self):
+    def test_uncertain_retry_evidence_is_consumed_before_next_network_attempt(self):
         initial = job()
         self.j.begin_delivery(initial, strict=True)
-        self.j.delivery_result(initial, {'result': 'retry', 'error_code': 'NETWORK_BEFORE_SEND'})
+        self.j.delivery_result(initial, {'result': 'retry', 'error_code': 'NETWORK_RETRY_UNCERTAIN'})
         with self.assertRaises(TransportError):
             self.j.begin_delivery(initial, strict=True)
         self.j.begin_delivery({**initial, 'lease_token': B}, strict=True)

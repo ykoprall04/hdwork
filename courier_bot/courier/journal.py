@@ -136,7 +136,7 @@ class Journal:
             if strict and row:
                 previous = json.loads(row['last_result']) if row['last_result'] else {}
                 if not (previous.get('result') == 'retry' and
-                        previous.get('error_code') in ('RATE_LIMIT', 'NETWORK_BEFORE_SEND') and
+                        previous.get('error_code') in ('RATE_LIMIT', 'NETWORK_BEFORE_SEND', 'NETWORK_RETRY_UNCERTAIN') and
                         row['last_lease_token'] != delivery['lease_token']):
                     from .http import TransportError
                     raise TransportError()  # Crash window/ambiguous history: never repeat Telegram send.
