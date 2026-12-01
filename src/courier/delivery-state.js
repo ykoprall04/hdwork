@@ -1,10 +1,13 @@
 // A transport error does not prove Telegram rejected a message. Never replay it.
+const beforeSendCode='NETWORK_BEFORE_SEND';
+const beforeSendDelays=[5000,15000,30000];
+const beforeSendDelay=(code,attempts)=>code===beforeSendCode?beforeSendDelays[attempts-1]:undefined;
 const uncertainCodes=new Set(['NETWORK','UNKNOWN','ECONNRESET','ETIMEDOUT','LEASE_EXPIRED']);
 function uncertain(code){return uncertainCodes.has(code);}
 function settlementState(result,code,attempts,maxAttempts){
  if(result==='sent')return 'SENT';
  if(uncertain(code))return 'DEAD';
- return result==='retry'&&code==='RATE_LIMIT'&&attempts<maxAttempts?'QUEUED':'DEAD';
+ return result==='retry'&&attempts<maxAttempts&&(code==='RATE_LIMIT'||beforeSendDelay(code,attempts))?'QUEUED':'DEAD';
 }
 function feedbackState(row){
  if(!row)return null;
@@ -14,4 +17,4 @@ function feedbackState(row){
  if(row.state==='SENDING')return 'MENGIRIM';
  return row.state==='DEAD'?'GAGAL':'ANTRE';
 }
-module.exports={uncertain,settlementState,feedbackState};
+module.exports={uncertain,settlementState,feedbackState,beforeSendCode,beforeSendDelay};

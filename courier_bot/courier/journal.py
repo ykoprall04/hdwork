@@ -135,11 +135,16 @@ class Journal:
                 return row['success_id']
             if strict and row:
                 previous = json.loads(row['last_result']) if row['last_result'] else {}
-                if not (previous.get('result') == 'retry' and previous.get('error_code') == 'RATE_LIMIT'):
+                if not (previous.get('result') == 'retry' and
+                        previous.get('error_code') in ('RATE_LIMIT', 'NETWORK_BEFORE_SEND') and
+                        row['last_lease_token'] != delivery['lease_token']):
                     from .http import TransportError
                     raise TransportError()  # Crash window/ambiguous history: never repeat Telegram send.
             self.db.execute("INSERT INTO deliveries(delivery_id,hash,state) VALUES (?,?,'SENDING') ON CONFLICT(delivery_id) DO UPDATE SET state='SENDING'", (delivery['delivery_id'], fingerprint))
-            self.db.execute('UPDATE deliveries SET last_lease_token=? WHERE delivery_id=?', (delivery['lease_token'], delivery['delivery_id']))
+            # A fresh backend lease proves the prior retry ACK was committed. Consume its
+            # evidence before sending again so a crash cannot reuse it for another attempt.
+            self.db.execute('UPDATE deliveries SET last_lease_token=?,last_result=NULL,ack=NULL,ack_since=NULL,ack_alert_at=NULL WHERE delivery_id=?',
+                            (delivery['lease_token'], delivery['delivery_id']))
         return None
 
     def delivery_result(self, delivery, result):

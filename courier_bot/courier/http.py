@@ -2,6 +2,8 @@ import json
 import socket
 import errno
 import ssl
+from http.client import HTTPSConnection
+from traceback import walk_tb
 from urllib.error import URLError
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler
 from urllib.request import Request, urlopen
@@ -47,6 +49,36 @@ def temporary_network(error):
         errno.ETIMEDOUT, errno.ECONNRESET, errno.ECONNREFUSED,
         errno.ECONNABORTED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EPIPE)
 
+class BeforeSendError(TransportError):
+    def __init__(self, phase):
+        super().__init__(transient_network=True)
+        self.phase = phase
+
+
+class TelegramConnection(HTTPSConnection):
+    def connect(self):
+        try:
+            super().connect()
+        except OSError as error:
+            if not temporary_network(error):
+                raise
+            # HTTPSConnection.connect completes before the Telegram HTTP request is written.
+            if isinstance(error, socket.gaierror):
+                phase = 'DNS'
+            elif isinstance(error, ssl.SSLError) or any(
+                frame.f_globals.get('__name__') == 'ssl' for frame, _ in walk_tb(error.__traceback__)
+            ):
+                phase = 'TLS'
+            else:
+                phase = 'TCP'
+            raise BeforeSendError(phase) from error
+
+
+class TelegramHTTPSHandler(HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(TelegramConnection, request, context=self._context)
+
+
 class NoTelegramRedirect(HTTPRedirectHandler):
     def redirect_request(self, *_args, **_kwargs):
         raise TransportError()
@@ -56,7 +88,7 @@ def telegram_transport(timeout=10):
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.maximum_version = ssl.TLSVersion.TLSv1_2
-    return JsonTransport(build_opener(HTTPSHandler(context=context), NoTelegramRedirect()).open, timeout)
+    return JsonTransport(build_opener(TelegramHTTPSHandler(context=context), NoTelegramRedirect()).open, timeout)
 
 
 def transport_phase(error):
@@ -134,6 +166,9 @@ class JsonTransport:
             failure = TransportError(error.code, retry)
             failure.api_failure = api_failure(data, error.code)
             raise failure from None
+        except BeforeSendError as error:
+            self._failure(error.__cause__, error.phase)
+            raise
         except TransportError:
             raise
         except Exception as error:
