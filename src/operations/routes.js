@@ -11,6 +11,19 @@ const exporter=()=>exportService||=(require('./export').createExporter({pool:poo
 let chatRoutes;router.use('/chat',(req,res,next)=>{chatRoutes||=require('../chat/routes').createRoutes({http:h});return chatRoutes(req,res,next);});
 let assistantRoutes;router.use('/assistant',(req,res,next)=>{if(!process.env.HDWORK2_ASSISTANT_DIRECTORY)return res.status(503).json({message:'Tanya Yanto belum dikonfigurasi.'});assistantRoutes||=require('../assistant/routes').createRoutes({http:h});return assistantRoutes(req,res,next);});
 let systemRoutes;router.use('/system',(req,res,next)=>{systemRoutes||=require('../system/routes').createRoutes({http:h});return systemRoutes(req,res,next);});
+const courierManagement=require('../courier/management').createManagement({readPool:pool,writePool});
+const courierRoute=fn=>wrap(async(req,res)=>{
+ if(req.user.role!=='SUPER_ADMIN')throw fail(403);
+ if(process.env.HDWORK2_COURIER_MANAGEMENT_ENABLED!=='true')throw fail(503,'Pengelolaan Courier belum diaktifkan.');
+ res.json(await fn(req));
+});
+router.get('/courier/status',courierRoute(()=>courierManagement.status()));
+router.get('/courier/:direction/queue',courierRoute(req=>courierManagement.list(req.params.direction,req.query)));
+router.get('/courier/:direction/queue/:id',courierRoute(req=>courierManagement.detail(req.params.direction,req.params.id)));
+for(const preview of [true,false])router.post('/courier/:direction/'+(preview?'impact':'actions'),courierRoute(req=>{
+ h.csrf(req,req.sessionToken);
+ return courierManagement.act(req.params.direction,req.body,{...req.user,sessionToken:req.sessionToken},{preview});
+}));
 let vlanRoutes;router.use('/vlan',(req,res,next)=>{vlanRoutes||=require('../vlan/routes').createRoutes({http:h,readPool:pool,writePool});return vlanRoutes(req,res,next);});
 router.get('/orders/:id/vlan-format',wrap(require('../vlan/routes').formatHandler({readOrder:(id,user)=>read().detail(id,user),readPool:pool})));
 router.get('/b2c/readiness',wrap(async(req,res)=>{if(!['SUPER_ADMIN','ADMIN'].includes(req.user.role))throw fail(403);if(process.env.HDWORK2_SYSTEM_MONITORING_ENABLED!=='true')return res.json({success:true,configured:false,readyForControlledTest:false,liveVerified:false,reason:'MONITORING_NOT_ENABLED'});res.json({success:true,...await require('./b2c-readiness').snapshot({pool:pool(),writerAvailable:require('../config/operational-pools').status().write})});}));
