@@ -104,7 +104,15 @@ async function main() {
 
     browser=await chromium.launch({executablePath:process.env.HD_CHROMIUM_PATH||'/usr/bin/chromium',headless:true});
     const context=await browser.newContext({viewport:{width:1536,height:1024}});
-    const screenshot=async name=>{if(screenshots){mkdirSync(screenshots,{recursive:true});await page.screenshot({path:path.join(screenshots,name+'.png'),fullPage:true});}};
+    const screenshot=async name=>{
+      if (!screenshots) return;
+      await page.waitForFunction(() => document.getAnimations().every(animation =>
+        animation.effect?.getTiming().iterations===Infinity ||
+        (!animation.pending && animation.playState!=='running')
+      ));
+      mkdirSync(screenshots,{recursive:true});
+      await page.screenshot({path:path.join(screenshots,name+'.png'),fullPage:true});
+    };
     async function login(session,username) {
       const response=await session.request.post(origin+'/api/auth/login',{headers:{Origin:origin},data:{username,password:fixturePassword}});
       assert.equal(response.status(),200);
@@ -131,7 +139,16 @@ async function main() {
     await page.getByRole('button',{name:'SC-082727',exact:true}).first().waitFor();
     await screenshot('outgoing-light');
     await page.getByRole('button',{name:'Detail',exact:true}).first().click();
-    await page.getByText('Operator HD',{exact:true}).waitFor();
+    const detail=page.getByRole('dialog',{name:'Detail antrean'});
+    await detail.getByText('Operator HD',{exact:true}).waitFor();
+    const detailSurface=await detail.evaluate(popup => {
+      const style=getComputedStyle(popup);
+      const canvas=new OffscreenCanvas(1,1).getContext('2d');
+      canvas.fillStyle=style.backgroundColor;
+      canvas.fillRect(0,0,1,1);
+      return {opacity:style.opacity,backgroundAlpha:canvas.getImageData(0,0,1,1).data[3]};
+    });
+    assert.deepEqual(detailSurface,{opacity:'1',backgroundAlpha:255});
     await screenshot('detail-light');
     await page.keyboard.press('Escape');
     await page.getByRole('button',{name:'Retry',exact:true}).click();
@@ -176,7 +193,17 @@ async function main() {
     assert.equal(audit.n,6);
 
     await page.getByRole('button',{name:'Riwayat',exact:true}).click();
+    await page.getByRole('heading',{name:'Riwayat Courier',exact:true}).waitFor();
     await page.getByRole('button',{name:'Detail',exact:true}).first().waitFor();
+    const courierTabs=page.getByRole('navigation',{name:'Pengelolaan Courier'});
+    assert.deepEqual(await courierTabs.locator('[aria-current="page"]').allTextContents(),['Riwayat']);
+    await courierTabs.getByRole('button',{name:'Incoming',exact:true}).hover();
+    const tabBackgrounds=await courierTabs.locator('button').evaluateAll(buttons =>
+      buttons.map(button => getComputedStyle(button).backgroundColor)
+    );
+    assert.equal(tabBackgrounds[2],tabBackgrounds[0]);
+    assert.notEqual(tabBackgrounds[2],tabBackgrounds[3]);
+    await page.getByRole('heading',{name:'Riwayat Courier',exact:true}).hover();
     await screenshot('riwayat-light');
     await page.getByLabel('Status',{exact:true}).selectOption('CLOSED');
     await page.getByRole('table').getByText('Ditutup administratif',{exact:true}).first().waitFor();
