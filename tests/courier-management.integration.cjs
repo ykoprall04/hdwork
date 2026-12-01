@@ -138,6 +138,16 @@ async function main() {
     await screenshot('monitoring-light');
     await page.getByRole('button',{name:'Outgoing',exact:true}).click();
     await page.getByRole('button',{name:'SC-082727',exact:true}).first().waitFor();
+    const initialQueue=await context.request.get(origin+'/api/operations/courier/outgoing/queue');
+    const initialRows=(await initialQueue.json()).rows;
+    assert.deepEqual(initialRows.find(row=>row.id===retry).actions,['clear','release','retry']);
+    assert.deepEqual(initialRows.find(row=>row.id===next).actions,['clear']);
+    assert.equal(Number((await health.json()).held),2);
+    await page.getByRole('checkbox',{name:'Pilih semua di halaman'}).check();
+    assert.equal(await page.getByRole('button',{name:'Retry Terpilih'}).isEnabled(),false);
+    assert.equal(await page.getByRole('button',{name:'Release FIFO',exact:true}).isEnabled(),false);
+    assert.equal(await page.getByRole('button',{name:'Bersihkan Terpilih'}).isEnabled(),true);
+    await page.getByRole('checkbox',{name:'Pilih semua di halaman'}).uncheck();
     await screenshot('outgoing-light');
     await page.getByRole('button',{name:'Detail',exact:true}).first().click();
     const detail=page.getByRole('dialog',{name:'Detail antrean'});
@@ -170,6 +180,8 @@ async function main() {
     const impact=await review.json();
     assert.equal(impact.successors[0].id,next);
     assert.equal((await action('outgoing',{action:'release',ids:[retry],confirm:true,fingerprint:'stale'})).status(),409);
+    const uncertainQueue=await context.request.get(origin+'/api/operations/courier/outgoing/queue');
+    assert.deepEqual((await uncertainQueue.json()).rows.find(row=>row.id===retry).actions,['clear','release']);
     const release=await action('outgoing',{action:'release',ids:[retry],confirm:true,fingerprint:impact.fingerprint,clearSuccessors:true});
     assert.equal(release.status(),200,await release.text());
     assert.deepEqual(await worker.claim(),[]);
@@ -232,6 +244,15 @@ async function main() {
     await page.getByRole('button',{name:'Monitoring',exact:true}).click();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await screenshot('monitoring-mobile');
+    const legacy=randomUUID();
+    await setup.execute("INSERT INTO hd2_courier_outbox(id,bot_id,idem_key,payload_hash,payload,state,due_ms,administrative_closure) VALUES (?,'fixture','fixture:legacy',REPEAT('b',64),?,'DEAD',0,?)",
+      [legacy,JSON.stringify({...destination,reply_to_message_id:'999'}),JSON.stringify({type:'ABANDONED_BY_OPERATOR',operator:'fixture'})]);
+    const legacyHistory=await context.request.get(origin+'/api/operations/courier/outgoing/queue?history=true&status=CLOSED');
+    assert.deepEqual((await legacyHistory.json()).rows.find(row=>row.id===legacy).actions,[]);
+    const legacyDetail=await context.request.get(origin+'/api/operations/courier/outgoing/queue/'+legacy);
+    const legacyMessage=await legacyDetail.json();
+    assert.equal(legacyMessage.originalMessage,destination.text);
+    assert.equal(legacyMessage.outgoingMessage,destination.text);
     console.log('PASS: MySQL grants, authenticated UI and API, role and CSRF checks, filters, retry through the worker, uncertain replay rejection, active lease guard, release review, successor clear, bulk incoming close, audit, and order preservation.');
   } finally {
     await browser?.close();

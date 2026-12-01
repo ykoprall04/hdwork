@@ -4,6 +4,8 @@ const { digest } = require('../access/service');
 const { enter } = require('./writer-fence');
 const { eligible } = require('./route-fence');
 const { predicate } = require('./fifo-release');
+const { bots: writerBots } = require('../config/courier-writer');
+const { boundary } = require('./activation-boundary');
 
 const queues = { outgoing: 'hd2_courier_outbox', incoming: 'hd2_courier_inbox' };
 const conflict = message => fail(409, message);
@@ -14,11 +16,18 @@ const priorHold = `EXISTS (SELECT 1 FROM hd2_courier_outbox prior WHERE prior.bo
   AND prior.conversation_seq<hd2_courier_outbox.conversation_seq
   AND prior.state='DEAD' AND prior.fifo_release IS NULL)`;
 const destination = direction => direction === 'outgoing' ? '$.chat_id' : '$.event.chat_id';
-const closed = "COALESCE(q.state='DEAD' AND JSON_UNQUOTE(JSON_EXTRACT(q.administrative_closure,'$.type'))='ABANDONED_BY_OPERATOR' AND JSON_TYPE(JSON_EXTRACT(q.administrative_closure,'$.operator'))='STRING' AND JSON_UNQUOTE(JSON_EXTRACT(q.administrative_closure,'$.operator'))<>'',FALSE)";
+const closedMarker = table => `COALESCE(${table}.state='DEAD' AND JSON_UNQUOTE(JSON_EXTRACT(${table}.administrative_closure,'$.type'))='ABANDONED_BY_OPERATOR' AND JSON_TYPE(JSON_EXTRACT(${table}.administrative_closure,'$.operator'))='STRING' AND JSON_UNQUOTE(JSON_EXTRACT(${table}.administrative_closure,'$.operator'))<>'',FALSE)`;
+const closed = closedMarker('q');
+const released = column => `COALESCE(JSON_TYPE(${column})='OBJECT',FALSE)`;
+const outgoingAvailable = (row, now) => !row.telegram_message_id && !(Number(row.lease_until_ms)>now);
+function confirmedRateLimit(row) {
+  const rejection=json(row.telegram_error);
+  return row.last_error_code==='RATE_LIMIT' && Boolean(row.last_ack_hash) && rejection?.code===429 && rejection.rejected===true;
+}
 const projected = direction => `q.id,q.bot_id AS botId,q.state,q.attempts,q.last_error_code AS errorCode,
   ${date('q.created_at')} AS createdAt,o.sc_in AS orderNumber,o.status AS orderStatus,o.id AS orderId,
   u.name AS hdName,JSON_UNQUOTE(JSON_EXTRACT(q.payload,'${destination(direction)}')) AS destination,
-  ${direction === 'outgoing' ? "COALESCE((SELECT a.action FROM hd2_audit a WHERE a.order_id=o.id AND JSON_UNQUOTE(JSON_EXTRACT(a.detail,'$.outboxId'))=q.id ORDER BY a.created_at DESC LIMIT 1),CONVERT(q.idem_key USING utf8mb4)) AS messageKey,COALESCE(JSON_TYPE(q.fifo_release)='OBJECT',FALSE) AS released,q.conversation_seq AS sequence" : "JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.kind')) AS messageKey,0 AS released,NULL AS sequence"},
+  ${direction === 'outgoing' ? `COALESCE((SELECT a.action FROM hd2_audit a WHERE a.order_id=o.id AND JSON_UNQUOTE(JSON_EXTRACT(a.detail,'$.outboxId'))=q.id ORDER BY a.created_at DESC LIMIT 1),CONVERT(q.idem_key USING utf8mb4)) AS messageKey,${released('q.fifo_release')} AS released,q.conversation_seq AS sequence` : "JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.kind')) AS messageKey,0 AS released,NULL AS sequence"},
   JSON_UNQUOTE(JSON_EXTRACT(q.payload,'${direction === 'outgoing' ? '$.telegram_thread_id' : '$.event.telegram_thread_id'}')) AS thread,
   ${closed} AS closed`;
 const joins = direction => ` FROM ${queues[direction]} q LEFT JOIN hd2_orders o ON o.bot_id=q.bot_id AND ${direction === 'outgoing'
@@ -31,7 +40,7 @@ function queue(direction) {
 
 function conditions(direction, input) {
   const active = direction === 'outgoing' ? "('QUEUED','SENDING','DEAD')" : "('PENDING','DEAD')";
-  const done = direction === 'outgoing' ? "q.state='SENT' OR (q.state='DEAD' AND COALESCE(JSON_TYPE(q.fifo_release)='OBJECT',FALSE))" : "q.state IN ('PROCESSED','IGNORED')";
+  const done = direction === 'outgoing' ? `q.state='SENT' OR (q.state='DEAD' AND ${released('q.fifo_release')})` : "q.state IN ('PROCESSED','IGNORED')";
   const completed = `(${closed} OR ${done})`;
   const filters = [input.history === 'true' ? completed : `q.state IN ${active} AND NOT ${completed}`];
   const args = [];
@@ -77,12 +86,13 @@ function createManagement({ readPool, writePool, env = process.env }) {
     const fence = routing ? eligible(queues.incoming,true) : '';
     const outboxFence = routing ? eligible(queues.outgoing) : '';
     const ready = `(NOT ${priorHold} ${outboxFence})`;
+    const outboxClosed=closedMarker(queues.outgoing);
     const [[[out]], [[incoming]], [workers]] = await Promise.all([
       readPool().execute(`SELECT COUNT(CASE WHEN state='SENT' THEN 1 END) AS sent,
         COUNT(CASE WHEN state='SENDING' OR (state='QUEUED' AND ${ready}) THEN 1 END) AS active,
-        COUNT(CASE WHEN (state='DEAD' AND fifo_release IS NULL AND administrative_closure IS NULL)
+        COUNT(CASE WHEN (state='DEAD' AND NOT ${released('fifo_release')} AND NOT ${outboxClosed})
           OR (state='QUEUED' AND NOT ${ready}) THEN 1 END) AS held,
-        COUNT(CASE WHEN state='DEAD' AND administrative_closure IS NULL THEN 1 END) AS failed,
+        COUNT(CASE WHEN state='DEAD' AND NOT ${outboxClosed} THEN 1 END) AS failed,
         ${date("MAX(CASE WHEN state='SENT' THEN delivered_at END)")} AS lastSuccess FROM hd2_courier_outbox`),
       readPool().execute(`SELECT COUNT(*) AS pending,
         COUNT(CASE WHEN TRUE ${fence} THEN 1 END) AS eligible FROM hd2_courier_inbox WHERE state='PENDING'`),
@@ -90,6 +100,39 @@ function createManagement({ readPool, writePool, env = process.env }) {
     ]);
     return { ...out, pending: incoming.pending, incomingHeld: Number(incoming.pending)-Number(incoming.eligible),
       workers: workers.map(w => ({botId:w.botId, online:Number(w.leaseUntil)>Date.now(), lastHeartbeat:new Date(Number(w.leaseUntil)-60000).toISOString()})) };
+  }
+
+  async function withActions(direction, rows) {
+    const managed = new Set(writerBots(env));
+    const candidates = rows.filter(row => managed.has(row.botId) &&
+      (direction==='outgoing' ? ['QUEUED','DEAD'].includes(row.state) : !row.closed && ['PENDING','DEAD'].includes(row.state)));
+    const actions = new Map();
+    if (direction==='incoming') {
+      for (const row of candidates) actions.set(row.id,['clear']);
+    } else if (candidates.length) {
+      const table=queues.outgoing;
+      const cutoff=boundary(env.HDWORK2_COURIER_MANAGEMENT_RETRY_NOT_BEFORE);
+      const routing=env.HDWORK2_SHARED_GROUPS_ENABLED==='true'?eligible(table):'';
+      const [outbox]=await writePool().execute(`SELECT id,state,lease_until_ms,telegram_message_id,fifo_release,
+        last_error_code,last_ack_hash,telegram_error,${closedMarker(table)} AS closed,
+        ${cutoff?'created_at>?':'FALSE'} AS afterBoundary,(TRUE ${routing}) AS routeEligible,
+        (state='DEAD' ${predicate} AND EXISTS (SELECT 1 FROM hd2_courier_lanes lane
+          WHERE lane.bot_id=${table}.bot_id AND lane.conversation_key=${table}.conversation_key)) AS fifoHead
+        FROM ${table} WHERE id IN (${candidates.map(()=>'?').join(',')})`,
+        [...(cutoff?[cutoff.sql]:[]),...candidates.map(row=>row.id)]);
+      const now=Date.now();
+      for (const row of outbox) {
+        if (!outgoingAvailable(row,now)) continue;
+        const allowed=[];
+        if (!row.closed && ['QUEUED','DEAD'].includes(row.state)) allowed.push('clear');
+        if (row.fifoHead && !json(row.fifo_release)) {
+          allowed.push('release');
+          if (!row.closed && row.afterBoundary && row.routeEligible && confirmedRateLimit(row)) allowed.push('retry');
+        }
+        actions.set(row.id,allowed);
+      }
+    }
+    return rows.map(row=>({...row,actions:actions.get(row.id)||[]}));
   }
 
   async function list(direction, input) {
@@ -103,16 +146,17 @@ function createManagement({ readPool, writePool, env = process.env }) {
       readPool().execute('SELECT COUNT(*) AS total'+joins(direction)+where,args),
       readPool().execute(`SELECT DISTINCT bot_id AS botId FROM ${table} ORDER BY bot_id`)
     ]);
-    return { rows,total:Number(total),size,bots:bots.map(row=>row.botId) };
+    return { rows:await withActions(direction,rows),total:Number(total),size,bots:bots.map(row=>row.botId) };
   }
 
   async function detail(direction,id) {
     queue(direction); uuid(id);
-    const original = direction==='outgoing' ? 'o.raw_text' :
+    const outgoingText = "CASE WHEN JSON_TYPE(JSON_EXTRACT(q.payload,'$.text'))='STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.text')) END";
+    const original = direction==='outgoing' ? `COALESCE(NULLIF(o.raw_text,''),${outgoingText})` :
       "CASE WHEN JSON_TYPE(JSON_EXTRACT(q.payload,'$.event.text'))='STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.text')) ELSE o.raw_text END";
     const [[row]] = await readPool().execute('SELECT '+projected(direction)+
       `,${original} AS originalMessage,q.administrative_closure AS closure`+
-      (direction==='outgoing'?",CASE WHEN JSON_TYPE(JSON_EXTRACT(q.payload,'$.text'))='STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.text')) END AS outgoingMessage":'')+
+      (direction==='outgoing'?`,${outgoingText} AS outgoingMessage`:'')+
       joins(direction)+' WHERE q.id=?',[id]);
     if (!row) throw fail(404,'Antrean tidak ditemukan.');
     const [history] = await readPool().execute(`SELECT action,actor_id AS actor,${date('created_at')} AS at
@@ -138,7 +182,7 @@ function createManagement({ readPool, writePool, env = process.env }) {
     const table = queue(direction);
     const [[entry]] = await c.execute(`SELECT bot_id FROM ${table} WHERE id=?`,[id]);
     if (!entry) throw fail(404,'Antrean tidak ditemukan.');
-    if (!require('../config/courier-writer').bots(env).includes(entry.bot_id))
+    if (!writerBots(env).includes(entry.bot_id))
       throw conflict('Bot belum menggunakan writer fence Courier V2.');
     await enter(c,entry.bot_id);
     const fields=direction==='outgoing'?'id,bot_id,state,attempts,last_error_code,last_ack_hash,telegram_message_id,lease_until_ms,fifo_release,conversation_key,conversation_seq,payload_hash,telegram_error,due_ms,administrative_closure':'id,bot_id,state,attempts,administrative_closure';
@@ -152,7 +196,7 @@ function createManagement({ readPool, writePool, env = process.env }) {
     const outgoing = direction === 'outgoing';
     if (outgoing ? !['DEAD','QUEUED'].includes(row.state) : !['DEAD','PENDING'].includes(row.state))
       throw conflict('Antrean aktif atau sudah selesai.');
-    if (outgoing && (row.telegram_message_id || Number(row.lease_until_ms)>Date.now()))
+    if (outgoing && !outgoingAvailable(row,Date.now()))
       throw conflict('Antrean masih memiliki lease aktif atau bukti pengiriman.');
     let successors = [];
     if (action === 'release') {
@@ -174,14 +218,12 @@ function createManagement({ readPool, writePool, env = process.env }) {
     }
     if (action === 'retry') {
       // Strict SQLite delivery can safely replay only a confirmed RATE_LIMIT retry.
-      const rejection = json(row.telegram_error);
-      if (row.state!=='DEAD' || row.fifo_release || row.last_error_code!=='RATE_LIMIT' || !row.last_ack_hash ||
-          rejection?.code!==429 || rejection.rejected!==true || Number(row.lease_until_ms)>Date.now())
+      if (row.state!=='DEAD' || row.fifo_release || !confirmedRateLimit(row) || Number(row.lease_until_ms)>Date.now())
         throw conflict('Retry hanya tersedia untuk penolakan rate limit Telegram yang terkonfirmasi. Hasil tidak pasti tidak diputar ulang.');
-      const boundary = require('./activation-boundary').boundary(env.HDWORK2_COURIER_MANAGEMENT_RETRY_NOT_BEFORE);
-      if (!boundary) throw conflict('Batas aktivasi worker belum dikonfigurasi untuk retry.');
+      const cutoff = boundary(env.HDWORK2_COURIER_MANAGEMENT_RETRY_NOT_BEFORE);
+      if (!cutoff) throw conflict('Batas aktivasi worker belum dikonfigurasi untuk retry.');
       const [[head]] = await c.execute('SELECT id FROM hd2_courier_outbox WHERE id=? AND created_at>?'+predicate+
-        (env.HDWORK2_SHARED_GROUPS_ENABLED==='true'?eligible(queues.outgoing):''),[id,boundary.sql]);
+        (env.HDWORK2_SHARED_GROUPS_ENABLED==='true'?eligible(queues.outgoing):''),[id,cutoff.sql]);
       if (!head) throw conflict('Routing atau FIFO masih menahan pesan ini.');
       await c.execute("UPDATE hd2_courier_outbox SET state='QUEUED',attempts=0,due_ms=?,lease_token=NULL,lease_until_ms=NULL WHERE id=?",
         [Math.max(Date.now(),Number(row.due_ms)),id]);
