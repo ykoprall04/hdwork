@@ -14,12 +14,13 @@ const priorHold = `EXISTS (SELECT 1 FROM hd2_courier_outbox prior WHERE prior.bo
   AND prior.conversation_seq<hd2_courier_outbox.conversation_seq
   AND prior.state='DEAD' AND prior.fifo_release IS NULL)`;
 const destination = direction => direction === 'outgoing' ? '$.chat_id' : '$.event.chat_id';
+const closed = "COALESCE(q.state='DEAD' AND JSON_UNQUOTE(JSON_EXTRACT(q.administrative_closure,'$.type'))='ABANDONED_BY_OPERATOR' AND JSON_TYPE(JSON_EXTRACT(q.administrative_closure,'$.operator'))='STRING' AND JSON_UNQUOTE(JSON_EXTRACT(q.administrative_closure,'$.operator'))<>'',FALSE)";
 const projected = direction => `q.id,q.bot_id AS botId,q.state,q.attempts,q.last_error_code AS errorCode,
   ${date('q.created_at')} AS createdAt,o.sc_in AS orderNumber,o.status AS orderStatus,o.id AS orderId,
   u.name AS hdName,JSON_UNQUOTE(JSON_EXTRACT(q.payload,'${destination(direction)}')) AS destination,
-  ${direction === 'outgoing' ? "COALESCE((SELECT a.action FROM hd2_audit a WHERE a.order_id=o.id AND JSON_UNQUOTE(JSON_EXTRACT(a.detail,'$.outboxId'))=q.id ORDER BY a.created_at DESC LIMIT 1),CONVERT(q.idem_key USING utf8mb4)) AS messageKey,q.fifo_release IS NOT NULL AS released,q.conversation_seq AS sequence" : "JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.kind')) AS messageKey,0 AS released,NULL AS sequence"},
+  ${direction === 'outgoing' ? "COALESCE((SELECT a.action FROM hd2_audit a WHERE a.order_id=o.id AND JSON_UNQUOTE(JSON_EXTRACT(a.detail,'$.outboxId'))=q.id ORDER BY a.created_at DESC LIMIT 1),CONVERT(q.idem_key USING utf8mb4)) AS messageKey,COALESCE(JSON_TYPE(q.fifo_release)='OBJECT',FALSE) AS released,q.conversation_seq AS sequence" : "JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.kind')) AS messageKey,0 AS released,NULL AS sequence"},
   JSON_UNQUOTE(JSON_EXTRACT(q.payload,'${direction === 'outgoing' ? '$.telegram_thread_id' : '$.event.telegram_thread_id'}')) AS thread,
-  q.administrative_closure IS NOT NULL AS closed`;
+  ${closed} AS closed`;
 const joins = direction => ` FROM ${queues[direction]} q LEFT JOIN hd2_orders o ON o.bot_id=q.bot_id AND ${direction === 'outgoing'
   ? "o.chat_id=JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.chat_id')) AND o.message_id=JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.reply_to_message_id'))"
   : "o.chat_id=JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.chat_id')) AND o.message_id=JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.message_id'))"} LEFT JOIN users u ON u.id=COALESCE(o.final_user_id,o.owner_user_id)`;
@@ -30,13 +31,14 @@ function queue(direction) {
 
 function conditions(direction, input) {
   const active = direction === 'outgoing' ? "('QUEUED','SENDING','DEAD')" : "('PENDING','DEAD')";
-  const done = direction === 'outgoing' ? "('SENT','DEAD')" : "('PROCESSED','IGNORED','DEAD')";
-  const filters = [input.history === 'true' ? `q.state IN ${done}` : `q.state IN ${active} AND q.administrative_closure IS NULL`];
+  const done = direction === 'outgoing' ? "q.state='SENT' OR (q.state='DEAD' AND COALESCE(JSON_TYPE(q.fifo_release)='OBJECT',FALSE))" : "q.state IN ('PROCESSED','IGNORED')";
+  const completed = `(${closed} OR ${done})`;
+  const filters = [input.history === 'true' ? completed : `q.state IN ${active} AND NOT ${completed}`];
   const args = [];
   if (input.status) {
     if (!['SENT','DEAD','QUEUED','SENDING','PENDING','PROCESSED','IGNORED','CLOSED'].includes(input.status)) throw fail();
-    if (input.status === 'CLOSED') filters.push('q.administrative_closure IS NOT NULL');
-    else { filters.push('q.state=? AND q.administrative_closure IS NULL'); args.push(input.status); }
+    if (input.status === 'CLOSED') filters.push(closed);
+    else { filters.push('q.state=? AND NOT '+closed); args.push(input.status); }
   }
   if (input.bot) {
     if (typeof input.bot !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(input.bot)) throw fail();
@@ -106,12 +108,30 @@ function createManagement({ readPool, writePool, env = process.env }) {
 
   async function detail(direction,id) {
     queue(direction); uuid(id);
-    const [[row]] = await readPool().execute('SELECT '+projected(direction)+joins(direction)+' WHERE q.id=?',[id]);
+    const original = direction==='outgoing' ? 'o.raw_text' :
+      "CASE WHEN JSON_TYPE(JSON_EXTRACT(q.payload,'$.event.text'))='STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.event.text')) ELSE o.raw_text END";
+    const [[row]] = await readPool().execute('SELECT '+projected(direction)+
+      `,${original} AS originalMessage,q.administrative_closure AS closure`+
+      (direction==='outgoing'?",CASE WHEN JSON_TYPE(JSON_EXTRACT(q.payload,'$.text'))='STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(q.payload,'$.text')) END AS outgoingMessage":'')+
+      joins(direction)+' WHERE q.id=?',[id]);
     if (!row) throw fail(404,'Antrean tidak ditemukan.');
     const [history] = await readPool().execute(`SELECT action,actor_id AS actor,${date('created_at')} AS at
       FROM hd2_audit WHERE action IN ('COURIER_WEB_RETRY','COURIER_WEB_CLEAR','COURIER_WEB_RELEASE','COURIER_ONLINE_FIFO_DISPOSITION','COURIER_ADMIN_CLOSED','COURIER_FIFO_MANUAL_RELEASE','COURIER_FIFO_MANUAL_LATE')
       AND JSON_UNQUOTE(JSON_EXTRACT(detail,'$.outboxId'))=? ORDER BY created_at DESC,id DESC LIMIT 50`,[id]);
-    return { ...row, history };
+    let telegramError = null;
+    if (direction==='outgoing' && row.errorCode) {
+      try {
+        const [[stored]]=await writePool().execute('SELECT telegram_error FROM hd2_courier_outbox WHERE id=?',[id]);
+        const report=json(stored?.telegram_error);
+        if (report && ({RATE_LIMIT:429,BAD_REQUEST:400,FORBIDDEN:403})[row.errorCode]===report.code)
+          telegramError={code:report.code,description:report.description==='[TELEGRAM_DESCRIPTION_REDACTED]'?null:report.description};
+      } catch (error) {
+        if (error.code!=='OPERATIONAL_POOL_REJECTED') throw error;
+      }
+    }
+    const {closure,...detail}=row;
+    const marker=json(closure);
+    return { ...detail, history, telegramError, closureOperator:row.closed?marker.operator:null };
   }
 
   async function lock(c,direction,id) {
@@ -122,13 +142,13 @@ function createManagement({ readPool, writePool, env = process.env }) {
       throw conflict('Bot belum menggunakan writer fence Courier V2.');
     await enter(c,entry.bot_id);
     const fields=direction==='outgoing'?'id,bot_id,state,attempts,last_error_code,last_ack_hash,telegram_message_id,lease_until_ms,fifo_release,conversation_key,conversation_seq,payload_hash,telegram_error,due_ms,administrative_closure':'id,bot_id,state,attempts,administrative_closure';
-    const [[row]] = await c.execute(`SELECT ${fields} FROM ${table} WHERE id=? AND bot_id=? FOR UPDATE NOWAIT`,[id,entry.bot_id]);
+    const [[row]] = await c.execute(`SELECT ${fields},${closed} AS closed FROM ${table} q WHERE id=? AND bot_id=? FOR UPDATE NOWAIT`,[id,entry.bot_id]);
     return row;
   }
 
   async function disposition(c, direction, id, action, actor, expected, preview, clearSuccessors) {
     const row = await lock(c,direction,id);
-    if (!row || (row.administrative_closure && action!=='release')) throw conflict('Antrean sudah ditutup atau berubah.');
+    if (!row || (row.closed && action!=='release')) throw conflict('Antrean sudah ditutup atau berubah.');
     const outgoing = direction === 'outgoing';
     if (outgoing ? !['DEAD','QUEUED'].includes(row.state) : !['DEAD','PENDING'].includes(row.state))
       throw conflict('Antrean aktif atau sudah selesai.');

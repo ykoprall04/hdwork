@@ -89,19 +89,19 @@ async function main() {
     await setup.execute("INSERT INTO hd2_courier_lanes(bot_id,conversation_key,next_seq) VALUES (?,?,3)",[bot,KEY]);
     await setup.execute("INSERT INTO hd2_system_mappings(id,bot_id,category,profile,chat_id,route_key,enabled,verified) VALUES (?,'fixture','TIAL','ALL','-1001','-1001',TRUE,TRUE)",[randomUUID()]);
     const order=randomUUID();
-    await setup.execute("INSERT INTO hd2_orders(id,bot_id,module,business_day,chat_id,message_id,status,telegram_timestamp,sc_in,owner_user_id) VALUES (?,'fixture','TIAL','2026-11-30','-1001','10','IN_PROGRESS',UNIX_TIMESTAMP(),'SC-082727',2)",[order]);
+    await setup.execute("INSERT INTO hd2_orders(id,bot_id,module,business_day,chat_id,message_id,status,telegram_timestamp,sc_in,owner_user_id,raw_text) VALUES (?,'fixture','TIAL','2026-11-30','-1001','10','IN_PROGRESS',UNIX_TIMESTAMP(),'SC-082727',2,'Pesan Telegram asli uji')",[order]);
     const worker = new MysqlStore({pool:workerPool,botId:bot,maxAttempts:1,activationBoundary:process.env.HDWORK2_COURIER_MANAGEMENT_RETRY_NOT_BEFORE,recordDeliveryTime:true});
     const retry = await worker.enqueue('fixture:pick',destination);
     const [first]=await worker.claim();
     assert.equal(first.delivery_id,retry);
     await worker.settle(retry,{lease_token:first.lease_token,result:'retry',error_code:'RATE_LIMIT',telegram_error:{source:'TELEGRAM_BOT_API',code:429,description:'fixture',rejected:true}});
     // Set the synthetic backoff in the past so the test does not sleep.
-    await setup.execute('UPDATE hd2_courier_outbox SET due_ms=0,lease_until_ms=0 WHERE id=?',[retry]);
+    await setup.execute('UPDATE hd2_courier_outbox SET due_ms=0,lease_until_ms=0,administrative_closure=CAST(? AS JSON) WHERE id=?',['null',retry]);
     const next=await worker.enqueue('fixture:done',destination);
     const blockedIncoming=[randomUUID(),randomUUID()];
     for (const [index,id] of blockedIncoming.entries())
       await setup.execute("INSERT INTO hd2_courier_inbox(id,bot_id,update_id,payload_hash,payload,due_ms) VALUES (?,'fixture',?,REPEAT('a',64),?,0)",
-        [id,String(index+1),JSON.stringify({event:{kind:'message',chat_id:'-1002',message_id:'20',timestamp:1}})]);
+        [id,String(index+1),JSON.stringify({event:{kind:'message',chat_id:'-1002',message_id:'20',timestamp:1,text:'Pesan incoming uji'}})]);
 
     browser=await chromium.launch({executablePath:process.env.HD_CHROMIUM_PATH||'/usr/bin/chromium',headless:true});
     const context=await browser.newContext({viewport:{width:1536,height:1024}});
@@ -150,8 +150,11 @@ async function main() {
       return {opacity:style.opacity,backgroundAlpha:canvas.getImageData(0,0,1,1).data[3]};
     });
     assert.deepEqual(detailSurface,{opacity:'1',backgroundAlpha:255});
+    await detail.getByText('Pesan Telegram asli uji',{exact:true}).waitFor();
+    await detail.getByText('Gagal (DEAD)',{exact:true}).waitFor();
+    await detail.getByText(/Telegram 429/).waitFor();
     await screenshot('detail-light');
-    await page.keyboard.press('Escape');
+    await detail.getByRole('button',{name:'Tutup detail'}).click();
     await page.getByRole('button',{name:'Retry',exact:true}).click();
     await page.getByRole('button',{name:'Konfirmasi (1)',exact:true}).click();
     await page.getByText('1 pesan dikembalikan ke antrean Courier.').waitFor();
@@ -181,6 +184,11 @@ async function main() {
 
     await page.getByRole('button',{name:'Incoming',exact:true}).click();
     await page.getByRole('button',{name:'Detail',exact:true}).first().waitFor();
+    await page.getByRole('button',{name:'Detail',exact:true}).first().click();
+    await detail.getByText('Pesan incoming uji',{exact:true}).waitFor();
+    assert.equal(await detail.getByText('FIFO',{exact:true}).count(),0);
+    await detail.getByRole('button',{name:'Tutup detail'}).click();
+    await detail.waitFor({state:'hidden'});
     await screenshot('incoming-light');
     await page.getByRole('checkbox',{name:'Pilih semua di halaman'}).check();
     await page.getByRole('button',{name:'Bersihkan Terpilih'}).click();
@@ -205,6 +213,7 @@ async function main() {
     assert.equal(tabBackgrounds[2],tabBackgrounds[0]);
     assert.notEqual(tabBackgrounds[2],tabBackgrounds[3]);
     await page.getByRole('heading',{name:'Riwayat Courier',exact:true}).hover();
+    assert.equal(await page.getByRole('button',{name:'Bersihkan antrean'}).count(),0);
     await screenshot('riwayat-light');
     await page.getByLabel('Status',{exact:true}).selectOption('CLOSED');
     await page.getByRole('table').getByText('Ditutup administratif',{exact:true}).first().waitFor();
