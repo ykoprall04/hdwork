@@ -41,6 +41,7 @@ async function main() {
         await setup.query(`GRANT ${grants.join(',')} ON hdwork2.${table} TO '${account}'@'localhost'`);
     }
     await migration('024_hdwork2_courier_management.review.sql');
+    await migration('hdwork2-courier-management-grants.review.sql');
     const [[client]]=await setup.query("SELECT SUBSTRING_INDEX(USER(),'@',-1) AS host");
     assert.match(client.host,/^[a-z0-9.-]+$/i);
     for (const [account, profile] of [['hdwork_ops_read','courierManagementRead'],['hdwork_ops_write','courierManagementWrite']]) {

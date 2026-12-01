@@ -279,3 +279,8 @@ The updater checks the folder and the current protected environment pin, then
 adds the media path and upload flag to the same release and rollback packet.
 Omit the option for routine updates. Use the activation and rollback sequence
 in [Operational Live Chat](operational-live-chat.md).
+
+
+## Pengelolaan Courier melalui updater Web
+
+PR Pengelolaan Courier menambah satu modul Web di `src/courier/management.js`. Updater memasukkannya ke paket Web dan tetap mengecualikan runtime worker Courier. Rilis memakai dua handoff Web melalui updater yang sama, pertama untuk memasang kode dengan fitur nonaktif, lalu untuk mengaktifkannya setelah grant ditinjau. SQL 024 dan delta grant ditangani terpisah. Lihat [prosedur deployment dan rollback](courier-management.md). Aktivasi produksi menunggu persetujuan.
