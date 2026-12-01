@@ -6,7 +6,7 @@ function fixture(candidates=[]){
  const c={async execute(sql,p){
   calls.push({sql,p});
   if(sql.startsWith('SELECT')){
-   if(sql.startsWith('SELECT b.state,b.last_error_code FROM hd2_courier_outbox'))return [candidates];
+   if(sql.startsWith('SELECT b.state,b.last_error_code,b.lease_until_ms FROM hd2_courier_outbox'))return [candidates];
    const same=p[0]===order.bot_id&&p[1]===order.chat_id&&p[2]===order.thread_id;
    const match=sql.includes('FROM hd2_courier_outbox b JOIN')?p[3]==='11':sql.includes('FROM hd2_chat_messages m JOIN')?['12','13'].includes(p[3]):p[3]==='10';
    return [[...(same&&match?[order]:[])]];
@@ -42,16 +42,18 @@ test('unknown anchors and foreign routes do not insert incoming chat or change a
  }
  const f=fixture();assert.equal(await captureIncoming({c:f.c,event:f.event,botId:'foreign'}),false);assert.ok(f.calls.every(v=>v.sql.startsWith('SELECT')));
 });
-test('a possible in-flight or uncertain ACK keeps an unmatched reply retryable after all anchor lookups',async()=>{
+test('an unmatched reply waits for a candidate ACK within one lease from receipt',async()=>{
  for(const candidate of [{state:'SENDING'},{state:'DEAD',last_error_code:'LEASE_EXPIRED'}]){
-  const f=fixture([candidate]);
-  await assert.rejects(
-   captureIncoming({c:f.c,event:{...f.event,reply_to_message_id:'999'},botId:f.order.bot_id}),
-   {statusCode:503}
-  );
+  const f=fixture([{...candidate,lease_until_ms:15_000}]);
+  const args={c:f.c,event:{...f.event,reply_to_message_id:'999'},botId:f.order.bot_id,receivedMs:10_000};
+  assert.deepEqual(await captureIncoming({...args,now:()=>11_000}),{disposition:'DEFERRED',dueMs:15_000});
   assert.equal(f.calls.length,4);
   assert.ok(f.calls.every(({sql})=>sql.startsWith('SELECT')));
  }
- const f=fixture([{state:'DEAD',last_error_code:'BAD_REQUEST'}]);
- assert.equal(await captureIncoming({c:f.c,event:{...f.event,reply_to_message_id:'999'},botId:f.order.bot_id}),false);
+ const newer=fixture([{state:'SENDING',lease_until_ms:90_000}]);
+ const args={c:newer.c,event:{...newer.event,reply_to_message_id:'999'},botId:newer.order.bot_id,receivedMs:10_000};
+ assert.deepEqual(await captureIncoming({...args,now:()=>60_000}),{disposition:'DEFERRED',dueMs:70_000});
+ assert.equal(await captureIncoming({...args,now:()=>70_000}),false);
+ const f=fixture([{state:'DEAD',last_error_code:'BAD_REQUEST',lease_until_ms:15_000}]);
+ assert.equal(await captureIncoming({c:f.c,event:{...f.event,reply_to_message_id:'999'},botId:f.order.bot_id,receivedMs:10_000,now:()=>11_000}),false);
 });
