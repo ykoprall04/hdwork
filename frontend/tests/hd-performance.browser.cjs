@@ -90,41 +90,51 @@ async function run() {
     await page.getByRole('button', { name: 'Performansi HD' }).click();
     const tab = page.getByRole('region', { name: 'Performansi HD' });
     const summary = tab.locator('dl');
-    const detail = tab.getByLabel('Pilih HD atau ALL');
-    await tab.getByText('Belum ada HD dipilih', { exact: true }).waitFor();
-    assert.equal(await detail.inputValue(), '');
-    assert.equal(await tab.getByRole('img').count(), 0);
-    assert.equal(await tab.getByRole('button', { name: /poin$/ }).count(), 10);
-    await tab.getByRole('button', { name: 'Wahyu, 0 poin' }).focus();
+    const bars = tab.getByRole('region', { name:'Grafik poin per HD' });
+    const dialog = page.getByRole('dialog', { name:'Detail Performansi HD' });
+    const ready = () => tab.getByRole('heading', { name:'Total Poin per HD' }).waitFor();
+    const capture = name => process.env.HD_PERFORMANCE_CAPTURE_DIR && page.screenshot({
+      path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/' + name + '.png', animations:'disabled'
+    });
+    await ready();
+    await bars.getByRole('button', { name: 'Wahyu, 0 poin' }).focus();
     await tab.getByRole('status').getByText('Wahyu · 0 poin', { exact: true }).waitFor();
     assert.equal(requests[0].area, 'ALL');
     assert.equal(requests[0].period, 'weekly');
-    await detail.selectOption('10');
-    await tab.getByRole('heading', { name: 'Andi', exact: true }).waitFor();
-    assert.equal(await tab.getByRole('img').count(), 8);
-    await detail.selectOption('ALL');
-    const table = tab.getByRole('table').last();
+    await bars.getByRole('button', { name:/^Andi,/ }).click();
+    await dialog.getByRole('heading', { name:'Andi', exact:true }).waitFor();
+    assert.deepEqual(await dialog.getByRole('columnheader').allTextContents(), ['Pekerjaan','Selesai','Gagal','Poin','Kontribusi']);
+    assert.equal(await dialog.getByRole('row').count(), 5);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    await bars.getByRole('button', {name:/^Andi,/}).evaluate(node => { if (node !== document.activeElement) throw Error('Focus did not return to the selected HD'); });
+    await tab.getByRole('button', { name:'Per Kategori', exact:true }).click();
+    assert.ok(await tab.locator('.pa-stacked').count());
+    await tab.getByRole('button', { name:'Breakdown Pekerjaan', exact:true }).click();
+    await tab.getByLabel('Urutkan performansi').selectOption('name');
+    const table = tab.getByRole('table').first();
     assert.equal(await table.getByRole('row').count(), 11);
     assert.match(await table.getByRole('row').nth(1).innerText(), /Andi/);
-    await detail.selectOption('');
-    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/desktop.png', fullPage: true });
-
+    await table.getByRole('button', { name:'Andi', exact:true }).click();
+    await dialog.getByRole('button', { name:'Tutup detail' }).click();
+    await tab.getByRole('button', { name:'Overview', exact:true }).click();
     await tab.getByLabel('Modul performansi').selectOption('LOGIC');
     await tab.getByLabel('Tahun').selectOption('2025');
     await tab.getByLabel('Bulan').selectOption('2');
     await tab.getByRole('button', { name: 'Harian' }).click();
     await tab.getByLabel('Tanggal WIB').fill('2025-02-17');
-    await page.waitForFunction(() => !!document.querySelector('[aria-label="Pilih HD atau ALL"]'));
+    await ready();
     assert.deepEqual(requests.at(-1), { area: 'LOGIC', period: 'daily', date: '2025-02-17' });
-    await detail.selectOption('10');
-    assert.equal(await tab.getByRole('img').count(), 4);
+    await bars.getByRole('button', {name:/^Andi,/}).click();
+    assert.equal(await dialog.getByRole('row').count(), 3);
+    await dialog.getByRole('button', {name:'Tutup detail'}).click();
     await tab.getByRole('button', { name: 'Mingguan' }).click();
     await tab.getByLabel('Minggu WIB').selectOption({ index: 2 });
-    await detail.waitFor();
+    await ready();
     assert.equal(requests.at(-1).period, 'weekly');
     assert.equal(requests.at(-1).date, '2025-02-10');
     await tab.getByRole('button', { name: 'Bulanan' }).click();
-    await detail.waitFor();
+    await ready();
     assert.equal(requests.at(-1).period, 'monthly');
 
     const initial = await summary.innerText();
@@ -136,7 +146,7 @@ async function run() {
     failSave = false;
     await tab.getByRole('button', { name: 'Simpan Bobot' }).click();
     await page.waitForFunction(() => !document.querySelector('[aria-label="Bobot DONE /mo"]')?.disabled);
-    await detail.waitFor();
+    await ready();
     assert.equal(changes.length, 1);
     assert.equal(await tab.getByLabel('Bobot DONE /mo').inputValue(), '2.5');
     assert.notEqual(await summary.innerText(), initial);
@@ -144,14 +154,12 @@ async function run() {
     await page.setViewportSize({ width: 360, height: 800 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.ok(await tab.getByRole('button', { name: /poin$/ }).first().isVisible());
-    await detail.selectOption('');
-    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/mobile.png', fullPage: true });
     failLoad = true;
     await tab.getByRole('button', { name: 'Harian' }).click();
     await tab.getByRole('alert').getByText('Data fixture belum tersedia.').waitFor();
     failLoad = false;
     await tab.getByRole('button', { name: 'Coba lagi' }).click();
-    await detail.waitFor();
+    await ready();
 
     await page.getByRole('button', { name: 'Rekap Order' }).click();
     assert.equal(await page.getByRole('button', { name: 'Export Excel' }).isVisible(), true);
@@ -163,7 +171,7 @@ async function run() {
     const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/operations/recap/performance');
     await tab.getByRole('button', { name: 'Simpan Bobot' }).click();
     await refreshed;
-    await detail.waitFor();
+    await ready();
     await page.waitForFunction(() => document.querySelector('[aria-label="Bobot DONE /mo"]')?.value === '3' &&
       !!Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Simpan Bobot' && button.disabled));
     assert.equal(changes.length, 2);
@@ -171,7 +179,7 @@ async function run() {
     user.role = 'HD';
     await page.reload();
     await page.getByRole('button', { name: 'Performansi HD' }).click();
-    await detail.waitFor();
+    await ready();
     assert.equal(await tab.getByRole('heading', { name: 'Pengaturan Bobot' }).count(), 0);
     assert.equal(await tab.getByRole('button', { name: 'Simpan Bobot' }).count(), 0);
     sync = true;
@@ -182,10 +190,11 @@ async function run() {
     await page.getByRole('button', { name:'Performansi HD' }).click();
     const module = tab.getByLabel('Modul performansi');
     await module.selectOption('MODOROSO');
-    await detail.selectOption('10');
-    await tab.getByRole('img', { name:'MO COMPWORK 2' }).waitFor();
-    await tab.getByRole('img', { name:'DO CANCLWORK 1' }).waitFor();
-    assert.ok(await tab.getByRole('button', { name:'Andi, 5 poin' }).isVisible());
+    await ready();
+    await bars.getByRole('button', { name:'Andi, 5 poin' }).click();
+    await dialog.getByRole('row').filter({hasText:'MO'}).getByRole('cell').first().getByText('2').waitFor();
+    await dialog.getByRole('row').filter({hasText:'DO'}).getByRole('cell').nth(1).getByText('1').waitFor();
+    await dialog.getByRole('button', { name:'Tutup detail' }).click();
     await tab.getByRole('button', { name:'Monitoring dan Mapping PIC' }).click();
     await tab.getByText(/Data aktif 8 baris, kandidat 4 baris/).waitFor();
     assert.equal(await tab.getByRole('button', { name:'Setujui', exact:true }).count(),1);
@@ -213,17 +222,34 @@ async function run() {
       { action:'source', body:source },
       { action:'weights', body:{ MODIFY:{completed:2,cancelled:1}, DISCONNECT:{completed:3,cancelled:1} } }
     ]);
-    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-desktop.png', fullPage:true });
+
+    await module.selectOption('ALL');
+    await ready();
+    await tab.locator('.pa-heading').evaluate(node => node.scrollIntoView({block:'start'}));
+    await capture('dashboard-light');
+    await tab.getByRole('list', { name:'Peringkat Performansi HD' }).getByRole('button', { name:/Andi/ }).click();
+    await dialog.getByRole('row').filter({hasText:'/config_psb'}).waitFor();
+    assert.equal(await dialog.getByRole('row').count(),7);
+    await capture('popup-light');
+    await dialog.getByRole('button', {name:'Tutup detail'}).click();
     await page.getByRole('button', { name:'Gunakan mode malam' }).click();
-    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-dark.png', fullPage:true });
+    await tab.locator('.pa-heading').evaluate(node => node.scrollIntoView({block:'start'}));
+    await capture('dashboard-dark');
+    await bars.getByRole('button', { name:/^Andi,/ }).click();
+    await dialog.getByRole('heading', { name:'Andi', exact:true }).waitFor();
+    await capture('popup-dark');
     await page.setViewportSize({ width:360,height:800 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    if (process.env.HD_PERFORMANCE_CAPTURE_DIR) await page.screenshot({ path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/modoroso-mobile.png', fullPage:true });
+    assert.ok(await dialog.evaluate(node => node.getBoundingClientRect().width < innerWidth));
+    await capture('popup-mobile');
+    await dialog.getByRole('button', {name:'Tutup detail'}).click();
+    await tab.locator('.pa-heading').evaluate(node => node.scrollIntoView({block:'start'}));
+    await capture('dashboard-mobile');
     user.role = 'ADMIN';
     user.modules = ['LOGIC_MO'];
     await page.reload();
     await page.getByRole('button', { name:'Performansi HD' }).click();
-    await detail.waitFor();
+    await ready();
     assert.equal(await module.locator('option').filter({ hasText:'MODOROSO' }).count(),0);
     await tab.getByRole('button', { name:'Monitoring dan Mapping PIC' }).click();
     await tab.getByText(/Data aktif 8 baris, kandidat 4 baris/).waitFor();

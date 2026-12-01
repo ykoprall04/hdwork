@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Save, Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { request } from './api';
 
@@ -19,20 +20,26 @@ function CountList({ data }: { data: Counts }) {
 }
 
 function WeightForm({ weights, save, busy }: { weights: ExternalWeights; save: (draft: unknown) => void; busy: boolean }) {
-  return <form className={card} onSubmit={event => {
+  return <form className="pa-surface pa-content" onSubmit={event => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     save(Object.fromEntries(types.map(type => [type, { completed: Number(fields.get(type + 'done')), cancelled: Number(fields.get(type + 'failed')) }])));
   }}>
-    <h3 className="font-semibold">Pengaturan Bobot MODOROSO</h3>
-    {types.map(type => <fieldset key={type} className="flex flex-wrap gap-3">
-      <legend className="font-medium">{type}</legend>
-      {(['done', 'failed'] as const).map(status => <label key={status} className="grid gap-1">
-        {status === 'done' ? 'COMPWORK' : 'CANCLWORK'}
-        <input name={type + status} className={style + ' w-28'} type="number" min="0" max="10000" step=".01" defaultValue={weights[type][status]} required />
-      </label>)}
-    </fieldset>)}
-    <Button type="submit" disabled={busy}>Simpan Bobot MODOROSO</Button>
+    <div className="mb-3 flex items-start gap-3">
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-blue-500/10 text-primary"><Settings aria-hidden className="size-5" /></span>
+      <div><h3>Pengaturan Bobot MODOROSO</h3><p>Atur bobot COMPWORK dan CANCLWORK, 0–10.000 dengan maksimal dua desimal.</p></div>
+    </div>
+    <table className="w-full table-fixed overflow-hidden rounded-lg text-xs sm:text-sm">
+      <thead className="bg-muted"><tr><th scope="col" className="px-2 py-2 text-left">Jenis Order</th><th scope="col" className="bg-emerald-500/10 px-1">Bobot COMPWORK</th><th scope="col" className="bg-amber-500/10 px-1">Bobot CANCLWORK</th></tr></thead>
+      <tbody>{types.map(type => <tr key={type} className="border-b">
+        <th scope="row" className="break-words px-2 py-2 text-left font-medium">{type} ({type === 'MODIFY' ? 'MO' : 'DO'})</th>
+        {(['done', 'failed'] as const).map(status => <td key={status} className="px-1 py-1.5">
+          <input name={type + status} aria-label={type + ' ' + (status === 'done' ? 'COMPWORK' : 'CANCLWORK')} className="h-10 w-full min-w-0 rounded-lg border bg-background px-1 text-center tabular-nums"
+            type="number" min="0" max="10000" step=".01" defaultValue={weights[type][status]} disabled={busy} required />
+        </td>)}
+      </tr>)}</tbody>
+    </table>
+    <div className="mt-3 flex justify-end"><Button type="submit" disabled={busy}><Save aria-hidden />Simpan Bobot MODOROSO</Button></div>
   </form>;
 }
 
