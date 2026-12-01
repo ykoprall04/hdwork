@@ -24,10 +24,10 @@ test('ordered inbox resumes existing retries and preserves late ACK and valid ch
       botId, botUsername:'SyntheticChatBot', identityKey:'synthetic-chat-key-for-mysql-test',
       enabled:true, chatEnabled:true, webOnly:true, dedupeBy:'sc_in', groups:[group], actors:[]
     }});
-    const submit = async (id, text, parent = null) => (await store.accept({
+    const submit = async (id, text, parent = null, timestamp = Math.floor(Date.now()/1000)) => (await store.accept({
       version:1, bot_id:botId, update_id:id, event:{
         kind:'message', chat_id:chatId, message_id:id, telegram_thread_id:'7', sender_id:'9',
-        reply_to_message_id:parent, timestamp:Math.floor(Date.now()/1000), text, attachments:[]
+        reply_to_message_id:parent, timestamp, text, attachments:[]
       }
     })).receipt_id;
     const state = async id => (await f.pool.execute(
@@ -62,9 +62,28 @@ test('ordered inbox resumes existing retries and preserves late ACK and valid ch
     await assert.rejects(processor.processNext(),{statusCode:503});
     assert.equal((await state(beforeAck)).state,'PENDING');
     await store.settle(delivery.delivery_id,{lease_token:delivery.lease_token,result:'sent',telegram_message_id:'103'});
+    await f.pool.execute('UPDATE hd2_courier_outbox SET lease_until_ms=? WHERE id=?',[Date.now()-1000,delivery.delivery_id]);
     now += 2000;
     assert.equal(await processor.processNext(),true);
     assert.equal(await chatCount('104'),1);
+
+    const unrelated=await store.enqueue('fixture:expired',{...delivery.payload});
+    const eventTime=Math.floor(Date.now()/1000)-5;
+    for(const [index,deliveryState] of ['SENDING','DEAD'].entries()){
+      await f.pool.execute(`UPDATE hd2_courier_outbox SET state=?,last_error_code='NETWORK',lease_until_ms=?,
+        created_at=TIMESTAMPADD(SECOND,?,'1970-01-01 00:00:00') WHERE id=?`,
+        [deliveryState,Date.now()-1000,eventTime-1,unrelated]);
+      const messageId=String(106+index);
+      const expired=await submit(messageId,'cek','999',eventTime);
+      assert.equal(await processor.processNext(),true);
+      assert.deepEqual(await state(expired),{state:'IGNORED',attempts:1,last_error_code:null});
+      const [[entry]]=await f.pool.execute('SELECT action FROM hd2_audit WHERE inbox_id=?',[expired]);
+      assert.equal(entry.action,'UNKNOWN_REPLY_ANCHOR');
+      assert.equal(await chatCount(messageId),0);
+    }
+    const ordinary=await submit('108','cek');
+    assert.equal(await processor.processNext(),true);
+    assert.deepEqual(await state(ordinary),{state:'IGNORED',attempts:1,last_error_code:null});
 
     const validReply = await submit('105','Synthetic reply to original order','101');
     store.pool = {async getConnection(){
