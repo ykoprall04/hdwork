@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, Archive, Clock, Download, Eye, History, Info, Lock, RefreshCw, Search, Send, Trash2, TriangleAlert } from 'lucide-react';
+import { Activity, Archive, Clock, Download, Eye, History, Info, Lock, RefreshCw, Search, Send, Trash2, TriangleAlert, X } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -10,8 +10,9 @@ type Direction = 'outgoing' | 'incoming';
 type Tab = 'monitoring' | Direction | 'history';
 type Action = 'retry' | 'release' | 'clear';
 type Row = { id: string; botId: string; state: string; createdAt: string; attempts: number; errorCode: string | null; messageKey: string | null; orderNumber: string | null; orderId: string | null; orderStatus: string | null; hdName: string | null; destination: string | null; thread: string | null; released: number; sequence: string | null; closed: number };
-type Detail = Row & { history: { action: string; actor: string | null; at: string }[] };
-type Queue = { rows: Row[]; bots: string[]; total: number; size: number };
+type Detail = Row & { originalMessage?: string | null; outgoingMessage?: string | null; closureOperator: string | null; telegramError: {code:number;description:string|null} | null; history: { action: string; actor: string | null; at: string }[] };
+type QueueRow = Row & { actions: Action[] };
+type Queue = { rows: QueueRow[]; bots: string[]; total: number; size: number };
 type Summary = { sent: number; active: number; held: number; failed: number; pending: number; incomingHeld: number; lastSuccess: string | null; workers: { botId: string; online: boolean; lastHeartbeat: string }[] };
 type Impact = { fingerprint: string; clearable: boolean; successors: Pick<Row, 'id' | 'state' | 'messageKey' | 'createdAt'>[] };
 const tabs = [{ id:'monitoring', label:'Monitoring', Icon:Activity }, { id:'outgoing', label:'Outgoing', Icon:Send },
@@ -103,7 +104,9 @@ function Management() {
   const workerStatus=workers.length ? online===workers.length?'Online':online?'Sebagian online':'Offline' : 'Belum diketahui';
   const rows=loading?[]:queue?.rows||[];
   const pages=Math.max(1,Math.ceil((queue?.total||0)/(queue?.size||10)));
-  const pageAll=rows.length>0&&rows.every(row=>selected.includes(row.id));
+  const selectable=rows.filter(row=>row.actions.length>0);
+  const pageAll=selectable.length>0&&selectable.every(row=>selected.includes(row.id));
+  const canActOnSelection=(action:Action)=>selected.length>0&&selected.every(id=>rows.some(row=>row.id===id&&row.actions.includes(action)));
   const toggle=(id:string)=>setSelected(ids=>ids.includes(id)?ids.filter(item=>item!==id):[...ids,id]);
   const cards=[{Icon:Send,label:'Terkirim',value:summary?.sent,note:'Total pesan berhasil dikirim',color:'green'},
     {Icon:Clock,label:'Antrean Aktif',value:summary?.active,note:'Menunggu atau sedang dikirim',color:'blue'},
@@ -126,8 +129,8 @@ function Management() {
     </>:<>
       <div className="courier-toolbar"><div><h2>{tab==='history'?'Riwayat Courier':tab==='incoming'?'Antrean Incoming':'Antrean Outgoing'}</h2><p>{tab==='history'?'Hasil pemrosesan dan penutupan administratif.':tab==='incoming'?'Antrean pesan dari Telegram ke Web.':'Antrean pesan dari Web ke Telegram.'}</p></div>
         <div className="courier-actions"><Button variant="outline" onClick={reload}><RefreshCw/>Muat Ulang</Button>
-        {mutable&&direction==='outgoing'&&<><Button variant="outline" disabled={!selected.length} onClick={()=>void confirmAction('retry',selected)}><RefreshCw/>Retry Terpilih</Button><Button variant="outline" disabled={selected.length!==1} onClick={()=>void confirmAction('release',selected)}><Lock/>Release FIFO</Button></>}
-        {mutable&&<Button variant="destructive" disabled={!selected.length} onClick={()=>void confirmAction('clear',selected)}><Trash2/>Bersihkan Terpilih</Button>}</div>
+        {mutable&&direction==='outgoing'&&<><Button variant="outline" disabled={!canActOnSelection('retry')} onClick={()=>void confirmAction('retry',selected)}><RefreshCw/>Retry Terpilih</Button><Button variant="outline" disabled={selected.length!==1||!canActOnSelection('release')} onClick={()=>void confirmAction('release',selected)}><Lock/>Release FIFO</Button></>}
+        {mutable&&<Button variant="destructive" disabled={!canActOnSelection('clear')} onClick={()=>void confirmAction('clear',selected)}><Trash2/>Bersihkan Terpilih</Button>}</div>
       </div>
       <div className="courier-filters">
         <label className="courier-search"><Search aria-hidden/><input aria-label="Cari order atau pesan" placeholder="Cari order / pesan..." value={search} onChange={e=>{setSearch(e.target.value);reset();}} maxLength={100}/></label>
@@ -137,14 +140,15 @@ function Management() {
         <label>Bot<select aria-label="Bot" value={bot} onChange={e=>{setBot(e.target.value);reset();}}><option value="">Semua Bot</option>{(queue?.bots||[]).map(value=><option key={value}>{value}</option>)}</select></label>
         {queue&&<p>{queue.total?`Menampilkan ${number((page-1)*queue.size+1)}–${number(Math.min(page*queue.size,queue.total))} dari ${number(queue.total)} antrean`:'0 antrean'}</p>}
       </div>
-      <div className="courier-table-wrap"><table className="courier-table"><thead><tr>{mutable&&<th><input type="checkbox" aria-label="Pilih semua di halaman" checked={pageAll} disabled={!rows.length} onChange={()=>setSelected(pageAll?[]:rows.map(row=>row.id))}/></th>}<th>Order</th><th>Jenis Pesan</th><th>Status</th><th><button onClick={()=>{setSort(sort==='oldest'?'newest':'oldest');reset();}}>Umur Antrean {sort==='oldest'?'↓':'↑'}</button></th><th>Bot</th><th>Keterangan</th><th>Aksi</th></tr></thead>
+      <div className="courier-table-wrap"><table className="courier-table"><thead><tr>{mutable&&<th><input type="checkbox" aria-label="Pilih semua di halaman" checked={pageAll} disabled={!selectable.length} onChange={()=>setSelected(pageAll?[]:selectable.map(row=>row.id))}/></th>}<th>Order</th><th>Jenis Pesan</th><th>Status</th><th><button onClick={()=>{setSort(sort==='oldest'?'newest':'oldest');reset();}}>Umur Antrean {sort==='oldest'?'↓':'↑'}</button></th><th>Bot</th><th>Keterangan</th><th>Aksi</th></tr></thead>
         <tbody>{rows.map(row=>{
           const badge=row.closed?'CLOSED':row.state;
-          return <tr key={row.id}>{mutable&&<td><input type="checkbox" aria-label={`Pilih ${row.orderNumber||row.id}`} checked={selected.includes(row.id)} onChange={()=>toggle(row.id)}/></td>}
-            <td><button className="courier-order" onClick={()=>void openDetail(row.id)}>{row.orderNumber||row.orderId?.slice(0,8)||row.id.slice(0,8)}</button></td><td><span className="courier-kind" data-kind={kind(row.messageKey)}>{kind(row.messageKey)}</span></td><td><span className="courier-badge" data-state={badge}>{badge==='DEAD'&&direction==='outgoing'&&!row.released?'Tertahan':stateLabels[badge]||badge}</span></td><td>{age(row.createdAt)}</td><td>{row.botId}</td><td>{reason(row.errorCode)}</td>
+          return <tr key={row.id}>{mutable&&<td><input type="checkbox" aria-label={`Pilih ${row.orderNumber||row.id}`} disabled={!row.actions.length} checked={selected.includes(row.id)} onChange={()=>toggle(row.id)}/></td>}
+            <td><button className="courier-order" onClick={()=>void openDetail(row.id)}>{row.orderNumber||row.orderId?.slice(0,8)||row.id.slice(0,8)}</button></td><td><span className="courier-kind" data-kind={kind(row.messageKey)}>{kind(row.messageKey)}</span></td><td><span className="courier-badge" data-state={badge}>{stateLabels[badge]||badge}</span></td><td>{age(row.createdAt)}</td><td>{row.botId}</td><td>{reason(row.errorCode)}</td>
             <td><div className="courier-row-actions"><Button size="sm" variant="outline" onClick={()=>void openDetail(row.id)}><Eye/>Detail</Button>
-              {direction==='outgoing'&&row.state==='DEAD'&&!row.released&&<>{mutable&&<Button size="sm" variant="outline" onClick={()=>void confirmAction('retry',[row.id])}><RefreshCw/>Retry</Button>}<Button size="sm" variant="outline" onClick={()=>void confirmAction('release',[row.id])}><Lock/>Release</Button></>}
-              {mutable&&row.state!=='SENDING'&&<Button size="icon-sm" variant="outline" aria-label="Bersihkan antrean" onClick={()=>void confirmAction('clear',[row.id])}><Trash2/></Button>}
+              {mutable&&row.actions.includes('retry')&&<Button size="sm" variant="outline" onClick={()=>void confirmAction('retry',[row.id])}><RefreshCw/>Retry</Button>}
+              {row.actions.includes('release')&&<Button size="sm" variant="outline" onClick={()=>void confirmAction('release',[row.id])}><Lock/>Release</Button>}
+              {mutable&&row.actions.includes('clear')&&<Button size="icon-sm" variant="outline" aria-label="Bersihkan antrean" onClick={()=>void confirmAction('clear',[row.id])}><Trash2/></Button>}
             </div></td></tr>;
         })}</tbody></table>
         {loading&&<p className="courier-empty" role="status">Memuat antrean…</p>}
@@ -153,8 +157,8 @@ function Management() {
       <div className="courier-pagination"><span>{mutable&&`${number(selected.length)} dipilih`}</span><Button variant="outline" disabled={page<=1} onClick={()=>{setSelected([]);setPage(page-1);}}>Sebelumnya</Button><span>{page} / {pages}</span><Button variant="outline" disabled={page>=pages} onClick={()=>{setSelected([]);setPage(page+1);}}>Berikutnya</Button></div>
       {mutable&&<aside className="courier-help"><Info aria-hidden/><strong>Keterangan tindakan</strong><span>Detail membuka metadata dan audit.</span>{direction==='outgoing'&&<><span>Retry mengantrekan ulang pesan yang aman.</span><span>Release meninjau dampak FIFO.</span></>}<span>Bersihkan menutup antrean tanpa mengulang pesan.</span></aside>}
     </>}
-    <Dialog open={detailOpen} onOpenChange={setDetailOpen}><DialogContent className="courier-dialog courier-detail"><DialogTitle>Detail antrean</DialogTitle><DialogDescription>Informasi order dan pengiriman Courier.</DialogDescription>
-      {detailError?<p role="alert">{detailError}</p>:detail?<><dl className="courier-facts">{Object.entries({'Nomor order':detail.orderNumber||detail.orderId,'Status order':detail.orderStatus,'Nama HD':detail.hdName,'Jenis pesan':kind(detail.messageKey),'Bot':detail.botId,'Tujuan':detail.thread&&detail.thread!=='null'?`${detail.destination} · topik ${detail.thread}`:detail.destination,'Dibuat':timestamp(detail.createdAt),'Umur':age(detail.createdAt),'Percobaan':detail.attempts,'Penyebab':reason(detail.errorCode),'FIFO':detail.released?'Dilepas':detail.sequence? 'Urutan '+detail.sequence:'—'}).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value??'—'}</dd></div>)}</dl><h3>Riwayat tindakan</h3>{detail.history.length?<ul>{detail.history.map((entry,i)=><li key={i}>{timestamp(entry.at)} · {actionNames[entry.action]||entry.action}{entry.actor&&' · Operator '+entry.actor}</li>)}</ul>:<p>Belum ada tindakan operator.</p>}</>:<p role="status">Memuat detail…</p>}
+    <Dialog open={detailOpen} onOpenChange={setDetailOpen}><DialogContent className="courier-dialog courier-detail"><Button className="courier-detail-close" variant="ghost" size="icon-sm" aria-label="Tutup detail" onClick={()=>setDetailOpen(false)}><X/></Button><DialogTitle>Detail antrean</DialogTitle><DialogDescription>Informasi order dan pengiriman Courier.</DialogDescription>
+      {detailError?<p role="alert">{detailError}</p>:detail?<><dl className="courier-facts">{Object.entries({'Nomor order':detail.orderNumber||detail.orderId,'Status antrean':`${stateLabels[detail.closed?'CLOSED':detail.state]||detail.state} (${detail.state})`,'Status order':detail.orderStatus,'Nama HD':detail.hdName,'Jenis pesan':kind(detail.messageKey),'Bot':detail.botId,'Tujuan':detail.thread&&detail.thread!=='null'?`${detail.destination} · topik ${detail.thread}`:detail.destination,'Dibuat':timestamp(detail.createdAt),'Umur':age(detail.createdAt),'Percobaan':detail.attempts,'Penyebab':detail.telegramError?[reason(detail.errorCode),`Telegram ${detail.telegramError.code}`,detail.telegramError.description].filter(Boolean).join(' · '):reason(detail.errorCode),...(direction==='outgoing'?{'FIFO':detail.released?'Dilepas':detail.sequence?'Urutan '+detail.sequence:'—'}:{})}).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value??'—'}</dd></div>)}</dl>{[ [detail.originalMessage===detail.outgoingMessage?'Pesan tersimpan':'Pesan asli Telegram',detail.originalMessage], ['Pesan outgoing',detail.originalMessage!==detail.outgoingMessage?detail.outgoingMessage:null] ].map(([label,message])=>message&&<section key={label} className="courier-message"><h3>{label}</h3><p>{message}</p></section>)}<section><h3>Riwayat tindakan</h3>{detail.closed&&<p>Ditutup administratif{detail.closureOperator&&` · ${detail.closureOperator}`}</p>}{detail.history.length?<ul>{detail.history.map((entry,i)=><li key={i}>{timestamp(entry.at)} · {actionNames[entry.action]||entry.action}{entry.actor&&' · Operator '+entry.actor}</li>)}</ul>:<p>Belum ada catatan audit tindakan.</p>}</section></>:<p role="status">Memuat detail…</p>}
     </DialogContent></Dialog>
     <Dialog open={Boolean(decision)} onOpenChange={open=>{if(!open&&!busy)setDecision(undefined);}}><DialogContent className="courier-dialog">
       <DialogTitle>{decision?actionLabels[decision.action]:'Konfirmasi'}</DialogTitle>
