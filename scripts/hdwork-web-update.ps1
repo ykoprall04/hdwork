@@ -114,6 +114,10 @@ function StageWebSource([string]$target,[string[]]$paths,[string]$payload,[strin
   Need ((Test-Path -LiteralPath $staged -PathType Leaf) -and (InvokeGit @('hash-object',('--path='+$relative),$staged)).Trim() -ceq $expected) $code
  }
 }
+function WebAssistantBuildFlag($settings){
+ if(-not [string]::IsNullOrWhiteSpace([string]$settings.HDWORK2_ASSISTANT_DIRECTORY)){return 'true'}
+ return 'false'
+}
 function StageWebEnvironment($web,[string]$payload){
  $relative='service/environment.json'
  $source=Join-Path $web.Runtime $relative
@@ -220,6 +224,8 @@ function MockTests{
   StageWebSource (InvokeGit @('rev-parse','HEAD')).Trim() $sources $stage (Join-Path $fixture 'source.tar')
   Need ($sources.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $stage 'src/courier/management.js'))) 'MOCK_COURIER_WEB_PACKAGE_FAILED';$n++
  }finally{if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture -Recurse -Force}}
+ Need ((WebAssistantBuildFlag ([pscustomobject]@{HDWORK2_ASSISTANT_DIRECTORY='C:/fixture'})) -ceq 'true') 'MOCK_ASSISTANT_BUILD_FLAG_MISSING';$n++
+ Need ((WebAssistantBuildFlag ([pscustomobject]@{})) -ceq 'false') 'MOCK_ASSISTANT_BUILD_FLAG_UNEXPECTED';$n++
  Write-Output ('MOCK_PASS checks='+$n+' webRuntimeChanged=false courierTouched=false')
 }
 function GetActiveWeb{
@@ -370,7 +376,7 @@ function DeployWeb($web,[string]$target,[string[]]$paths){
  StageWebSource $target $sourcePaths $payload (Join-Path $release 'source.tar')
  if($ChatMediaDirectory -or $CourierManagementRetryNotBefore){StageWebEnvironment $web $payload}
  $frontendChanged=@($paths|Where-Object{$_ -like 'frontend/*'}).Count -gt 0
- if($frontendChanged){$script:WebUpdatePhase='WEB_FRONTEND_BUILD';$envPath=Join-Path $runtime 'service/environment.json';$envMap=Get-Content -LiteralPath $envPath -Raw|ConvertFrom-Json;$env:VITE_API_BASE_URL=[string]$envMap.HDWORK2_PUBLIC_ORIGIN;& node (Join-Path $root 'scripts/build-operational-frontend.js') --build;if($LASTEXITCODE -ne 0){Fail 'WEB_FRONTEND_BUILD_FAILED'};$script:WebUpdatePhase='WEB_FRONTEND_PACKAGE_COPY';$dist=Join-Path $root 'frontend/dist';Get-ChildItem -LiteralPath $dist -File -Recurse|Where-Object{$_.Name -ne 'release-manifest.json'}|ForEach-Object{$rel='frontend/dist/'+(RelativePath $dist $_.FullName);$to=Join-Path $payload $rel;[void][IO.Directory]::CreateDirectory((Split-Path -Parent $to));Copy-Item -LiteralPath $_.FullName -Destination $to}}
+ if($frontendChanged){$script:WebUpdatePhase='WEB_FRONTEND_BUILD';$envPath=Join-Path $runtime 'service/environment.json';$envMap=Get-Content -LiteralPath $envPath -Raw|ConvertFrom-Json;$env:VITE_API_BASE_URL=[string]$envMap.HDWORK2_PUBLIC_ORIGIN;$env:VITE_HDWORK2_ASSISTANT=WebAssistantBuildFlag $envMap;& node (Join-Path $root 'scripts/build-operational-frontend.js') --build;if($LASTEXITCODE -ne 0){Fail 'WEB_FRONTEND_BUILD_FAILED'};$script:WebUpdatePhase='WEB_FRONTEND_PACKAGE_COPY';$dist=Join-Path $root 'frontend/dist';Get-ChildItem -LiteralPath $dist -File -Recurse|Where-Object{$_.Name -ne 'release-manifest.json'}|ForEach-Object{$rel='frontend/dist/'+(RelativePath $dist $_.FullName);$to=Join-Path $payload $rel;[void][IO.Directory]::CreateDirectory((Split-Path -Parent $to));Copy-Item -LiteralPath $_.FullName -Destination $to}}
  $script:WebUpdatePhase='WEB_RELEASE_ENTRY_HASHES';$entries=@();$all=@($paths);if($frontendChanged){$payloadDist=Join-Path $payload 'frontend/dist';$all+=@(Get-ChildItem -LiteralPath $payloadDist -File -Recurse|ForEach-Object{'frontend/dist/'+(RelativePath $payloadDist $_.FullName)})};$all=@($all|Sort-Object -Unique)
  foreach($rel in $all){$dest=Join-Path $runtime $rel;$payloadFile=Join-Path $payload $rel;$oldHash=$null;$newHash=$null;if(Test-Path -LiteralPath $dest){$oldHash=Hash $dest;$b=Join-Path $backup $rel;[void][IO.Directory]::CreateDirectory((Split-Path -Parent $b));Copy-Item -LiteralPath $dest -Destination $b};if(Test-Path -LiteralPath $payloadFile){$newHash=Hash $payloadFile};$entries+=,[pscustomobject]@{path=$rel;before=$oldHash;after=$newHash}}
  if((Test-Path -LiteralPath (Join-Path $runtime 'src/vlan/format.js')) -or (Test-Path -LiteralPath (Join-Path $payload 'src/vlan/format.js'))){

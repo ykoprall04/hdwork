@@ -1,6 +1,13 @@
-# Deployment Status — 14 November 2026
+# Deployment Status
 
-## Web updater
+## Status produksi terverifikasi - 1 Desember 2026
+
+- **GitHub main** setelah PR #26 berada di `16c9908`. **Web** menjalankan `3f330cf` dengan Pengelolaan Courier (PR #24 dan #25), Live Chat dan lampiran, Format VLAN, serta Performansi HD/MODOROSO. Sinkronisasi MODOROSO aktif.
+- **Courier** menjalankan patch `16c9908` (batas tunggu ACK) pada snapshot berbasis `1123e36`, dengan overlay recovery `a925748` dan lifecycle `cc90aad`. Handoff mempertahankan plan, bundle, journal, offset, antrean historis, FIFO dan writer fence. Verifikasi mencatat READY, satu poller, dan satu worker. Web tidak ikut di-restart.
+- **Tanya Yanto:** direktori serta state terenkripsi masih tersedia. Tombol hilang setelah rebuild Web rutin karena flag build yang dipakai rilis Tanya sebelumnya tidak ikut disetel. Kandidat menyetel flag dari konfigurasi runtime Web dan tetap membatasi akses ke Super Admin. Pemulihan tombol menunggu deployment Web.
+- **Rekonsiliasi Courier:** kandidat menyelaraskan file recovery dan lifecycle yang aktif ke Git. Patch PR #26 serta perubahan parser, FIFO dan lampiran yang sudah tercakup tetap dipertahankan. Snapshot produksi dan status rilis di atas belum berubah oleh pekerjaan rekonsiliasi.
+
+## Riwayat Web updater - 14 November 2026
 
 - **Status:** READY for Web-only updates through the existing updater.
 - **Implementation commit:** `2fb9b2c0d810ac9e81297cea6a27e8f4778f628e`.
