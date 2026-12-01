@@ -36,8 +36,9 @@ export default function OperationalLayout({ user, local, onLogout, children }: P
     else navigate(-1);
   }
   const checkIn = pathname === '/check-in';
-  const assistantAllowed = operationsEnabled && import.meta.env.VITE_HDWORK2_ASSISTANT === 'true' &&
-    user.role === 'SUPER_ADMIN';
+  // The operational updater derives this build flag from the pinned Web configuration.
+  const assistantAllowed = user.role === 'SUPER_ADMIN' && operationsEnabled &&
+    import.meta.env.VITE_HDWORK2_ASSISTANT === 'true';
   function launcher(compact = false) {
     return assistantAllowed && <Button type="button" className="mb-2 w-full min-h-11" variant="outline" aria-label="Tanya Yanto" title={compact ? 'Tanya Yanto' : undefined}
       onClick={() => { setDrawerOpen(false); setAssistant('open'); }}><Bot aria-hidden />{!compact && <span>Tanya Yanto</span>}</Button>;

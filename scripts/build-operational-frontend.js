@@ -12,7 +12,7 @@ function build({env=process.env,argv=process.argv.slice(2),spawn=require('node:c
  // npm supplies its CLI path on Windows and Linux; direct Node execution uses npm.
  const result=cli?spawn(process.execPath,[cli,'run','build','--prefix','frontend'],{cwd:path.resolve(__dirname,'..'),env:prepared,stdio:'inherit'}):spawn(process.platform==='win32'?'npm.cmd':'npm',['run','build','--prefix','frontend'],{cwd:path.resolve(__dirname,'..'),env:prepared,stdio:'inherit',shell:process.platform==='win32'});
  if(result.error)throw result.error;if(result.status!==0)throw Error('Operational frontend build failed');
- return verifyBuild(path.resolve(__dirname,'../frontend/dist'),prepared.VITE_API_BASE_URL,{authCookie:true,operations:true,liveChat:true}).then(hash=>{console.log('FRONTEND_MANIFEST_SHA256='+hash);return hash;});
+ return verifyBuild(path.resolve(__dirname,'../frontend/dist'),prepared.VITE_API_BASE_URL,{authCookie:true,operations:true,liveChat:true,assistant:prepared.VITE_HDWORK2_ASSISTANT==='true'}).then(hash=>{console.log('FRONTEND_MANIFEST_SHA256='+hash);return hash;});
 }
 if(require.main===module)Promise.resolve().then(()=>build()).catch(e=>{console.error(e.message);process.exitCode=1;});
 module.exports={environment,build};
