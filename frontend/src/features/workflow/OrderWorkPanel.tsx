@@ -34,7 +34,7 @@ function OriginalTelegramMessage({ text, embedded, compactWorkflow }: { text: st
     setOriginalHeight(Math.round(Math.max(minHeight, Math.min(maxHeight(), height))));
   }
   return (
-    <div>
+    <div className="op-order-message">
       <section id={originalMessageId} ref={originalMessage} aria-label="Pesan asli Telegram" className="op-original-message"
         tabIndex={compactWorkflow ? 0 : undefined}
         onKeyDown={compactWorkflow ? event => {
@@ -53,7 +53,7 @@ function OriginalTelegramMessage({ text, embedded, compactWorkflow }: { text: st
         <p ref={messageText} className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm">{text}</p>
       </section>
       {(embedded || compactWorkflow) && <div role="separator" tabIndex={0} aria-orientation="horizontal" aria-label="Atur tinggi panel order"
-        aria-controls={originalMessageId} aria-valuemin={minHeight} aria-valuemax={maxHeight()} aria-valuenow={Math.min(originalHeight ?? measuredHeight, maxHeight())}
+        aria-controls={originalMessageId} aria-valuemin={minHeight} aria-valuemax={maxHeight()} aria-valuenow={Math.min(measuredHeight, maxHeight())}
         className="op-original-message-resize"
         title="Tarik ke atas atau ke bawah"
         onPointerDown={event => {
@@ -115,7 +115,7 @@ export default function OrderWorkPanel({ id, orders, onSelect, onClose, onChange
       {order && <><div className="op-panel-summary">{!embedded && <div className="flex flex-wrap items-center gap-3"><WorkStatusBadge status={order.status} decision={order.decision} /><span className="text-xs text-muted-foreground">Petugas: {order.ownerName || 'Belum PICK'}</span></div>}
         <OriginalTelegramMessage key={id} embedded={embedded} compactWorkflow={compactWorkflow} text={detail.data?.originalMessage || detail.data?.requestText || 'Pesan asli belum tersedia dari API.'} />
         <FeedbackStatus feedback={order.feedback} />
-        {user?.role==='HD'&&user.username!=='trial_yanto'&&<HdNote key={`${user.id}:${id}`} order={order} verified={!detail.error} compact={compactWorkflow}/>}
+        {user?.role==='HD'&&user.username!=='trial_yanto'&&<HdNote key={`${user.id}:${id}`} order={order} verified={!detail.error}/>}
         {!embedded && <Link className="text-sm text-primary underline" to={`/orders/${id}`}>Buka halaman detail lengkap</Link>}
         </div>
         {liveChatEnabled ? <OrderChat key={`${user?.id}:${id}`} id={id} order={detail.error ? undefined : order} onChange={refresh} originalMessage={detail.data?.originalMessage||detail.data?.requestText||undefined} hideHeading={embedded} scrollHistory={compactWorkflow} actions={pinActions ? undefined : actions} /> : <>

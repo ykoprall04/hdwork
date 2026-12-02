@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useSyncExternalStore } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWorkData } from './hooks';
 import { request } from './api';
-import { ownsActiveOrder, type Work } from './model';
+import { areaIncludes, ownsActiveOrder, type Work } from './model';
 
 export type HdNoteData = { id: string; text: string; updatedBy: number | null; updatedAt: string | null };
 type NoteDraft = {
@@ -66,8 +66,8 @@ export async function flushHdNoteDraft(account: string, id: string) {
   }
 }
 
-export function HdNoteField({ id, note, editable, readError, refresh, compact = false }: {
-  id: string; note?: HdNoteData; editable: boolean; readError: string; refresh: () => void; compact?: boolean;
+export function HdNoteField({ id, note, editable, readError, refresh, rows = 3 }: {
+  id: string; note?: HdNoteData; editable: boolean; readError: string; refresh: () => void; rows?: 1 | 2 | 3;
 }) {
   const { user } = useAuth();
   const key = `${user?.id}:${id}`;
@@ -99,10 +99,20 @@ export function HdNoteField({ id, note, editable, readError, refresh, compact = 
     return () => clearTimeout(timer);
   }, [canEdit, state.draft, state.saving, state.error]);
 
+  const value = state.draft?.text ?? text;
+  const singleLine = rows === 1;
   return <div className="op-hd-note min-w-0">
-    <textarea aria-label="Catatan HD" placeholder="CATATAN HD" rows={compact ? 2 : 3} maxLength={2000}
-      className="block w-full resize-y rounded-lg border bg-background p-2 text-base sm:text-xs"
-      readOnly={!canEdit} value={state.draft?.text ?? text}
+    <textarea aria-label={singleLine ? 'Catatan' : 'Catatan HD'} placeholder={singleLine ? 'CATATAN' : 'CATATAN HD'}
+      rows={rows} wrap={singleLine ? 'off' : undefined} maxLength={2000}
+      className={'block w-full rounded-lg border bg-background ' +
+        (singleLine ? 'resize-none px-2 text-xs' : 'resize-y p-2 text-base sm:text-xs')}
+      title={singleLine && value ? value : undefined} readOnly={!canEdit} value={value}
+      onKeyDown={singleLine ? event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      } : undefined}
       onChange={event => {
         if (note) update(key, { ...read(key), draft: { text: event.target.value, source: note }, error: undefined });
       }}
@@ -114,9 +124,10 @@ export function HdNoteField({ id, note, editable, readError, refresh, compact = 
   </div>;
 }
 
-export default function HdNote({ order, verified, compact = false }: { order: Work; verified: boolean; compact?: boolean }) {
+export default function HdNote({ order, verified }: { order: Work; verified: boolean }) {
   const { user } = useAuth();
   const notes = useWorkData<{ data: HdNoteData[] }>('/order-notes?ids=' + encodeURIComponent(order.id), { area: order.module });
   return <HdNoteField id={order.id} note={notes.data?.data.find(row => row.id === order.id)}
-    editable={verified && ownsActiveOrder(order, user?.id)} readError={notes.error} compact={compact} refresh={() => void notes.refresh()} />;
+    editable={verified && ownsActiveOrder(order, user?.id)} readError={notes.error}
+    rows={areaIncludes('B2C', [order.module]) ? 1 : 3} refresh={() => void notes.refresh()} />;
 }

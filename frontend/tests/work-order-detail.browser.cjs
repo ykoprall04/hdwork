@@ -109,7 +109,7 @@ const orders = ['TIAL', 'LOGIC'].flatMap((area, index) => [0, 1].map(offset => (
       await reply.press('Enter');
       await page.getByText(/Pesan tersimpan dalam antrean Courier/).waitFor();
       assert.equal(requests.at(-1).text, 'Balasan order uji');
-      const notes = page.getByRole('textbox', { name: 'Catatan HD' });
+      const notes = page.getByRole('textbox', { name: 'Catatan' });
       const saved = page.waitForResponse(response => response.ok() && response.url().endsWith('/hd-note'));
       await notes.fill('Catatan diubah');
       await saved;
