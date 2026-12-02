@@ -49,7 +49,8 @@ async function run() {
       if (path === '/chat/incoming-summary') return json({ data: [] });
       if (/^\/chat\/.+\/messages$/.test(path)) return json({ routeActive: true, data: [], hasMore: false });
       const order = [first, long].find(order => path === '/orders/' + order.id);
-      if (order) return json({ data: order, serverNow: now, history: [], originalMessage: 'Pesan asli untuk ' + order.scIn });
+      if (order) return json({ data: order, serverNow: now, history: [], originalMessage: 'Pesan asli untuk ' + order.scIn,
+        capabilities: { escalate: true, completionConfirmation: true } });
       throw new Error('Unexpected fixture request ' + path);
     });
 
