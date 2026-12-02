@@ -1,4 +1,4 @@
-import {useEffect,useId,useState, type CSSProperties,type MouseEvent} from 'react';
+import {useEffect,useId,useRef,useState, type CSSProperties,type MouseEvent} from 'react';
 import WorkPaneSplitter from './WorkPaneSplitter';
 import OrderWorkPanel from './OrderWorkPanel';
 import {Link,useLocation} from 'react-router-dom';
@@ -22,9 +22,11 @@ import {isUnopenedOrder, orderOpenedEvent} from './order-opened';
 import {useWaitingOrders} from './WaitingOrders';
 import {HdNoteField,type HdNoteData} from './HdNote';
 const field='mt-1 block w-full rounded-lg border bg-background p-2 text-sm';
+const selectableWorkText=(target:EventTarget)=>target instanceof Element?target.closest('[data-selectable-work-text]'):null;
 export default function WorkList(){
  const [workListWidth,setWorkListWidth]=useState(30);
  const workListId=useId();
+ const privateClick=useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
  const [copyFeedback,setCopyFeedback]=useState<{id:string;copied:boolean}|null>(null);
  const [selectedOrder,setSelectedOrder]=useState<string|null>(null),[inlineWorkspace,setInlineWorkspace]=useState(false),[workspaceOpen,setWorkspaceOpen]=useState(false),[mySearch,setMySearch]=useState('');
  const {user}=useAuth();const location=useLocation();const workspace=location.pathname.split('/')[2]||'B2C';const area=workspace==='B2C'?(location.pathname.includes('LOGIC')?'LOGIC':'TIAL'):workspace;
@@ -42,6 +44,7 @@ export default function WorkList(){
  const path='/orders?'+new URLSearchParams({...query,...(!validDate?{from:'',to:''}:{})});
  const {data,loading,error,arrival,refresh}=useWorkData<Data>(path,{area,page,oldestFirst:incomingLayout});const mineWork=useMyActiveWork(area,tab==='process'&&workspaceOpen&&inlineWorkspace);const now=useServerClock(data?.serverNow);
  const processWorkspaceVisible=tab==='process'&&workspaceOpen&&inlineWorkspace;
+ useEffect(()=>()=>clearTimeout(privateClick.current),[processWorkspaceVisible]);
  const incoming=useIncoming(String(user?.id),area,import.meta.env.VITE_HDWORK2_LIVE_CHAT==='true'&&user?.username!=='trial_yanto'&&tab==='process',compactWorkflow);
  const processLayout=compactWorkflow&&tab==='process';
  const noteColumn=processLayout?'Catatan':'CATATAN HD';
@@ -79,7 +82,25 @@ export default function WorkList(){
   event.preventDefault();const row=data?.data.find(order=>order.id===id);setSelectedOrder(id);setInlineWorkspace(tab==='process'&&String(row?.ownerId)===String(user?.id));setWorkspaceOpen(true);
  }
  function closePanel(){const id=selectedOrder;setSelectedOrder(null);setWorkspaceOpen(false);setInlineWorkspace(false);requestAnimationFrame(()=>{const target=id?document.querySelector<HTMLAnchorElement>(`a[data-order-id="${CSS.escape(id)}"]`):null;(target||document.getElementById('operational-main'))?.focus();});}
- function selectPrivate(id:string){if(!confirmChatNavigation())return;setSelectedOrder(id);setInlineWorkspace(true);setWorkspaceOpen(true);}
+ function selectPrivate(id:string){clearTimeout(privateClick.current);if(!confirmChatNavigation())return;setSelectedOrder(id);setInlineWorkspace(true);setWorkspaceOpen(true);}
+ function clickPrivateCard(event:MouseEvent<HTMLButtonElement>,id:string){
+  clearTimeout(privateClick.current);
+  if(!processLayout||event.detail===0){
+   selectPrivate(id);
+   return;
+  }
+  const card=event.currentTarget;
+  const hasSelection=()=>{
+   const selection=window.getSelection();
+   return !!selection?.rangeCount&&!selection.isCollapsed&&selection.getRangeAt(0).intersectsNode(card);
+  };
+  if(event.detail>1||hasSelection())return;
+  if((event.nativeEvent as PointerEvent).pointerType==='touch'||!selectableWorkText(event.target)){selectPrivate(id);return;}
+  // Give a second click time to select text before opening a different order.
+  privateClick.current=setTimeout(()=>{
+   if(card.isConnected&&!hasSelection())selectPrivate(id);
+  },500);
+ }
  function commandBadge(command:string){
   const value=command.toLowerCase();
   return <span data-command={value} className="op-incoming-command">/{value==='order'?'ORDER':value}</span>;
@@ -121,9 +142,15 @@ export default function WorkList(){
     const inet=order.inet??order.inetMasked;
     const identifier=order.scIn||order.inetMasked||'Order /'+order.command;
     const unreadCount=processLayout?incoming.unreadCount(order.id):0;
-    return <li key={order.id}><button type="button" data-unopened={processLayout&&isUnopenedOrder(order,user?.id)||undefined} data-selected={selectedOrder===order.id} aria-current={selectedOrder===order.id?'true':undefined} onClick={()=>selectPrivate(order.id)}>
+    return <li key={order.id}><button type="button" data-unopened={processLayout&&isUnopenedOrder(order,user?.id)||undefined} data-selected={selectedOrder===order.id} aria-current={selectedOrder===order.id?'true':undefined}
+      onPointerDown={processLayout?()=>clearTimeout(privateClick.current):undefined}
+      onClick={event=>clickPrivateCard(event,order.id)}
+      onDoubleClick={processLayout?event=>{
+       const text=selectableWorkText(event.target);
+       if(text)window.getSelection()?.selectAllChildren(text);
+      }:undefined}>
      <span className="flex items-start gap-1.5">
-      <span className={processLayout?"min-w-0 flex-1 truncate font-medium":"min-w-0 flex-1 break-all font-medium"} title={processLayout?identifier:undefined}>{identifier}</span>
+      <span className={processLayout?"min-w-0 flex-1 truncate font-medium":"min-w-0 flex-1 break-all font-medium"} data-selectable-work-text={processLayout||undefined} title={processLayout?identifier:undefined}>{identifier}</span>
       {processLayout&&isUnopenedOrder(order,user?.id)&&<span className="op-order-new-badge shrink-0">ORDER BARU</span>}
       {unreadCount>0&&<span className="op-chat-unread" role="img" aria-label={`${unreadCount} pesan baru belum dibaca`}><MessageSquare aria-hidden="true"/><span className="op-alert-count" aria-hidden="true">{unreadCount}</span></span>}
      </span>
@@ -137,7 +164,8 @@ export default function WorkList(){
      </span>
      {processLayout&&<>
       {(inet||order.snOnt)&&<span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 break-all text-xs text-muted-foreground">
-       {inet&&<span>INET {inet}</span>}{order.snOnt&&<span>SN {order.snOnt}</span>}
+       {inet&&<span>INET <span data-selectable-work-text>{inet}</span></span>}
+       {order.snOnt&&<span>SN <span data-selectable-work-text>{order.snOnt}</span></span>}
       </span>}
      </>}
     </button></li>;
@@ -165,9 +193,11 @@ export default function WorkList(){
   <div className={inProcess?(processLayout?'grid min-w-0 gap-1.5':'grid min-w-0 gap-2 lg:grid-cols-2 lg:gap-4'):incomingLayout?'md:[contain:inline-size]':undefined}>
    <div className={inProcess?'flex min-w-0 items-start gap-1.5':'min-w-0'}>
     {inProcess&&identifier&&<Button variant="ghost" size="icon-xs" className="-mt-0.5 max-sm:min-w-10" aria-label="Salin identifier order" title="Salin identifier order" onClick={()=>void copyIdentifier(order.id,identifier)}>{feedback?.copied?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}</Button>}
-    <div className="min-w-0">
+    <div className={processLayout?'min-w-0 flex-1':'min-w-0'}>
      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      <Link data-order-id={order.id} aria-haspopup={inProcess&&String(order.ownerId)===String(user?.id)?undefined:'dialog'} className="max-w-full break-all font-medium text-primary underline" to={`/orders/${order.id}`} onClick={event=>openOrder(event,order.id)}>{identifier||'Order /'+order.command}</Link>
+      <Link data-order-id={order.id} aria-haspopup={inProcess&&String(order.ownerId)===String(user?.id)?undefined:'dialog'}
+       className={`max-w-full font-medium text-primary underline ${processLayout?'truncate':'break-all'}`}
+       title={processLayout?identifier||undefined:undefined} to={`/orders/${order.id}`} onClick={event=>openOrder(event,order.id)}>{identifier||'Order /'+order.command}</Link>
       <div className="flex flex-wrap gap-1">{processFlags(order)}</div>
       {validDate&&!inProcess&&!incomingLayout&&<Actions key={`${user?.id}:${order.id}`} compact order={order} refresh={refresh}/>}
      </div>
