@@ -2,6 +2,8 @@
 
 ## Sumber data dan cakupan
 
+Lihat [Integrasi bot lama](hd-performance-legacy.md) untuk pengaturan dan sinkronisasi manual /order, /mo, dan /config_psb.
+
 Dashboard Rekap memuat tab ketiga secara lazy. Tab membaca dua endpoint pada
 router operasional yang sudah memakai autentikasi sesi dan rate limit.
 
