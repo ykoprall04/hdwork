@@ -465,7 +465,10 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  const tableField=logicRow.getByRole('textbox',{name:'Catatan',exact:true});
  await tableField.and(page.locator(':read-write')).waitFor();
  assert.equal(await tableField.inputValue(),oldNote);
- assert.ok(await tableField.evaluate(node=>node.rows===1&&node.offsetHeight===30&&getComputedStyle(node).resize==='none'));
+ assert.ok(await tableField.evaluate(node=>{
+  const style=getComputedStyle(node);
+  return node.rows===1&&node.offsetHeight===30&&style.resize==='none'&&parseFloat(style.lineHeight)===node.clientHeight;
+ }));
  assert.ok(await unopenedLogic.evaluate(row=>{
   const swatch=document.createElement('span');
   swatch.style.backgroundColor='color-mix(in srgb,var(--primary) 4.5%,var(--card))';

@@ -1001,8 +1001,8 @@ body {
 .op-page .op-hd-note textarea[rows="1"] {
   height:30px;
   min-height:30px;
-  line-height:18px;
-  padding-block:5px;
+  line-height:28px;
+  padding-block:0;
   scrollbar-width:none;
 }
 .op-work-panel[data-workflow-detail]:not(.op-process-detail) { top:72px; height:auto; }
