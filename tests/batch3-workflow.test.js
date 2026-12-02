@@ -117,3 +117,17 @@ test('process queue uses the first transition and projects audited escalation',a
  const result=await read.list({area:'TIAL',tab:'process'},user);
  assert.equal(result.data[0].escalated,true);
 });
+
+test('B2C exact incoming reply metadata uses one scoped query, excludes outgoing and original messages',async()=>{
+ const sequences=['18446744073709551615','9007199254740993','90'];
+ const chat=createChat({readPool:{async execute(sql,values){
+  assert.match(sql,/JSON_ARRAYAGG\(CAST\(m.seq AS CHAR\)\)/);
+  assert.match(sql,/m.direction='IN' AND m.reply_to_id IS NOT NULL/);
+  assert.match(sql,/o.status='IN_PROGRESS'/);
+  assert.deepEqual(values,['TIAL',2]);
+  return [[{id:'active',sequences:JSON.stringify(sequences)},{id:'empty',sequences:null}]];
+ }}});
+ const result=await chat.incomingSummary({area:'TIAL',includeSequences:'1'},user);
+ assert.deepEqual(result.data,[{id:'active',sequence:sequences[0],sequences},{id:'empty',sequence:'0',sequences:[]}]);
+ await assert.rejects(chat.incomingSummary({area:'ALL',includeSequences:'1'},user),{statusCode:400});
+});

@@ -10,6 +10,7 @@ import { cookieMode } from './cookie-http';
 import { operationsEnabled } from '../workflow/api';
 import { operationalNavigation, pageContext } from './navigation';
 import { showOperationalBackButton, workspaceBackFallback } from './back-navigation';
+import { WaitingOrderIndicator } from '../workflow/WaitingOrders';
 import { confirmChatNavigation } from '../workflow/unsent-chat';
 import type { Status } from './local-status';
 import './operational-theme.css';
@@ -75,10 +76,11 @@ export default function OperationalLayout({ user, local, onLogout, children }: P
           </Dialog.Root>}
           {showBackButton && <Button variant="outline" className="op-back min-h-10 shrink-0 gap-1.5 px-2 text-xs sm:gap-2 sm:px-3 sm:text-sm" aria-label="Kembali" onClick={goBack}><ArrowLeft aria-hidden="true" className="size-4" /><span className="hidden min-[420px]:inline">Kembali</span></Button>}
           <nav aria-label="Breadcrumb" className="op-breadcrumb"><Link to="/jobs">Workspace</Link><ChevronRight aria-hidden="true" />{page.parent && <><Link to={page.parent.to}>{page.parent.label}</Link><ChevronRight aria-hidden="true" /></>}<span aria-current="page">{page.label}</span></nav>
+          <WaitingOrderIndicator />
         </div>
         <div className="op-header-controls flex shrink-0 items-center gap-1 sm:gap-3">
           <span className="op-header-status" data-status={local.status} role="status" title="Status kerja pada tab ini">
-            <span className="op-status-dot" aria-hidden="true" /><span className="sr-only">Status kerja: </span>{local.status}
+            <span className="op-status-dot" aria-hidden="true" /><span className="sr-only">Status kerja: </span><span className="op-header-status-label">{local.status}</span>
           </span>
           <ThemeToggle compact />
           <Menu.Root><Menu.Trigger render={<Button variant="ghost" className="op-profile min-h-11 gap-2 px-1.5 sm:px-2.5" aria-label="Menu akun" />}><span className="op-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="hidden max-w-36 truncate text-left text-xs sm:block">{user.name}<small className="block text-muted-foreground">{user.role === 'SUPER_ADMIN' ? 'Super Admin' : user.role === 'SHOW_ONLY' ? 'View Only' : user.role}</small></span><ChevronDown className="hidden min-[420px]:block" /></Menu.Trigger>

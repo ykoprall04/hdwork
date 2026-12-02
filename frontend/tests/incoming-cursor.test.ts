@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {cursorKey,initializeCursor,later,readCursor,saveCursor,sortUnread,unread} from '../src/features/workflow/incoming-cursor.ts';
+import {compactIncomingSeen,cursorKey,initializeCursor,markIncomingSeen,unreadIncomingCount,later,readCursor,saveCursor,sortUnread,unread} from '../src/features/workflow/incoming-cursor.ts';
 
 test('baseline, account/order isolation, monotonic BIGINT cursor, stable unread priority and storage fallback',()=>{
  const values=new Map<string,string>();let blocked=false;
@@ -20,5 +20,29 @@ test('baseline, account/order isolation, monotonic BIGINT cursor, stable unread 
  }finally{
   if(previous)Object.defineProperty(globalThis,'localStorage',previous);else Reflect.deleteProperty(globalThis,'localStorage');
   if(previousWindow)Object.defineProperty(globalThis,'window',previousWindow);else Reflect.deleteProperty(globalThis,'window');
+ }
+});
+
+test('unread count tracks visible replies individually and ignores gaps between global sequences', () => {
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'window');
+ const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage'),values=new Map<string,string>();
+ Object.defineProperty(globalThis,'window',{configurable:true,value:new EventTarget()});
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>values.set(key,value)}});
+ try {
+  const account='work-session',id='order',all=['90','9007199254740998','18446744073709551614'];
+  initializeCursor(account,id,'90');
+  assert.equal(unreadIncomingCount(account,id,all),2);
+  markIncomingSeen(account,id,all[2]);
+  compactIncomingSeen(account,id,all);
+  assert.equal(readCursor(account,id),'90');
+  assert.equal(unreadIncomingCount(account,id,all),1);
+  assert.equal(unreadIncomingCount(account,'another',all),0);
+  markIncomingSeen(account,id,all[1]);
+  compactIncomingSeen(account,id,all);
+  assert.equal(readCursor(account,id),all[2]);
+  assert.equal(unreadIncomingCount(account,id,all),0);
+ } finally {
+  if(previous)Object.defineProperty(globalThis,'window',previous);else Reflect.deleteProperty(globalThis,'window');
+  if(storage)Object.defineProperty(globalThis,'localStorage',storage);else Reflect.deleteProperty(globalThis,'localStorage');
  }
 });

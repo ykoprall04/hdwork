@@ -1,40 +1,45 @@
-import {useState, type MouseEvent} from 'react';
+import {useEffect,useState, type MouseEvent} from 'react';
 import OrderWorkPanel from './OrderWorkPanel';
 import {Link,useLocation} from 'react-router-dom';
 import {useAuth} from '@/contexts/AuthContext';
 import {Button} from '@/components/ui/button';
 import WorkStatusBadge from './WorkStatusBadge';
-import { Check, Copy, Search, SlidersHorizontal } from 'lucide-react';
+import { Check, Copy, MessageSquare, Search, SlidersHorizontal } from 'lucide-react';
 import {Section,Empty} from '../operations/components';
 import {jakartaToday} from '../tial/query';
-import {useWorkData,useServerClock} from './hooks';
+import {useWorkData,useServerClock,useMyActiveWork} from './hooks';
 import {labels,minutesSince,ownsActiveOrder,type WorkList as Data} from './model';
 import Actions from './Actions';
 import People from './People';
 import ExportButton from './ExportButton';
 import OrderNotifications from './OrderNotifications';
 import {FeedbackStatus,WorkTimer} from './OperationalStatus';
-import {useEffect} from 'react';
-import {useMyActiveWork} from './hooks';
 import {confirmChatNavigation} from './unsent-chat';
 import {useIncoming} from './use-incoming';
 import {sortUnread} from './incoming-cursor';
 import {isUnopenedOrder, orderOpenedEvent} from './order-opened';
+import {useWaitingOrders} from './WaitingOrders';
 import {HdNoteField,type HdNoteData} from './HdNote';
 const field='mt-1 block w-full rounded-lg border bg-background p-2 text-sm';
 export default function WorkList(){
  const [copyFeedback,setCopyFeedback]=useState<{id:string;copied:boolean}|null>(null);
  const [selectedOrder,setSelectedOrder]=useState<string|null>(null),[inlineWorkspace,setInlineWorkspace]=useState(false),[workspaceOpen,setWorkspaceOpen]=useState(false),[mySearch,setMySearch]=useState('');
  const {user}=useAuth();const location=useLocation();const workspace=location.pathname.split('/')[2]||'B2C';const area=workspace==='B2C'?(location.pathname.includes('LOGIC')?'LOGIC':'TIAL'):workspace;
+ const {count:waitingCount}=useWaitingOrders();
  const compactWorkflow = area === 'TIAL' || area === 'LOGIC';
  const [tab,setTab]=useState('incoming'),[command,setCommand]=useState(''),[mine,setMine]=useState(true),[from,setFrom]=useState(''),[to,setTo]=useState(''),[hd,setHd]=useState(''),[status,setStatus]=useState(''),[search,setSearch]=useState(''),[page,setPage]=useState(1);
  const [debouncedSearch,setDebouncedSearch]=useState('');useEffect(()=>{if(search===debouncedSearch)return;const timer=setTimeout(()=>{setDebouncedSearch(search);setPage(1);},350);return()=>clearTimeout(timer);},[search,debouncedSearch]);
+ useEffect(()=>{
+  if(!location.state?.showIncoming)return;
+  setTab('incoming');setSelectedOrder(null);setWorkspaceOpen(false);setInlineWorkspace(false);
+  setCommand('');setMine(true);setFrom('');setTo('');setHd('');setStatus('');setSearch('');setDebouncedSearch('');setPage(1);
+ },[location.key,location.state]);
  const incomingLayout=compactWorkflow&&tab==='incoming';
  const query={area,command,tab,mine:String(mine),from,to,hd,status,q:debouncedSearch.trim(),page:String(page)};const validDate=(!from&&!to)||(Boolean(from&&to)&&from<=to);
  const path='/orders?'+new URLSearchParams({...query,...(!validDate?{from:'',to:''}:{})});
  const {data,loading,error,arrival,refresh}=useWorkData<Data>(path,{area,page,oldestFirst:incomingLayout});const mineWork=useMyActiveWork(area,tab==='process'&&workspaceOpen&&inlineWorkspace);const now=useServerClock(data?.serverNow);
  const processWorkspaceVisible=tab==='process'&&workspaceOpen&&inlineWorkspace;
- const incoming=useIncoming(String(user?.id),area,import.meta.env.VITE_HDWORK2_LIVE_CHAT==='true'&&user?.username!=='trial_yanto'&&tab==='process');
+ const incoming=useIncoming(String(user?.id),area,import.meta.env.VITE_HDWORK2_LIVE_CHAT==='true'&&user?.username!=='trial_yanto'&&tab==='process',compactWorkflow);
  const processLayout=compactWorkflow&&tab==='process';
  const [,setOpenedRevision]=useState(0);
  useEffect(()=>{
@@ -80,7 +85,7 @@ export default function WorkList(){
  function change(fn:()=>void){setPage(1);fn();}
  return <>
  {!processWorkspaceVisible&&<>
- <nav aria-label="Status pekerjaan" className="op-work-tabs">{[['incoming','ORDER MASUK'],['duplicates','DUPLIKAT MENUNGGU'],['process','PROSES CEK'],['finished','SELESAI']].map(([v,label])=><Button key={v} aria-pressed={tab===v} variant={tab===v?'default':'ghost'} onClick={()=>change(()=>{setTab(v);setSelectedOrder(null);setWorkspaceOpen(false);setInlineWorkspace(false);setHd('');setMine(true);setFrom(v==='finished'?jakartaToday():'');setTo(v==='finished'?jakartaToday():'');setStatus('');})}>{label}</Button>)}</nav>
+ <nav aria-label="Status pekerjaan" className="op-work-tabs">{[['incoming','ORDER MASUK'],['duplicates','DUPLIKAT MENUNGGU'],['process','PROSES CEK'],['finished','SELESAI']].map(([v,label])=><Button key={v} aria-pressed={tab===v} variant={tab===v?'default':'ghost'} onClick={()=>change(()=>{setTab(v);setSelectedOrder(null);setWorkspaceOpen(false);setInlineWorkspace(false);setHd('');setMine(true);setFrom(v==='finished'?jakartaToday():'');setTo(v==='finished'?jakartaToday():'');setStatus('');})}>{label}{compactWorkflow&&v==='incoming'&&waitingCount>0&&<span className="op-alert-count" aria-label={`${waitingCount} menunggu PICK`}>{waitingCount}</span>}</Button>)}</nav>
  <section aria-label="Filter pekerjaan" className="op-filter-bar">
  <label className="op-search"><Search aria-hidden="true"/><span className="sr-only">Cari SC/IN, INET/TELP atau STO</span><input aria-label="Pencarian pekerjaan" placeholder="Cari SC/IN, INET/TELP atau STO…" maxLength={100} value={search} onChange={e=>setSearch(e.target.value)}/></label>
  <details className="op-advanced-filters"><summary><SlidersHorizontal aria-hidden="true"/>Filter lanjutan{Boolean(command||(tab==='process'?!mine:from||to||hd||status))&&<span className="op-filter-indicator">Aktif</span>}</summary><div className="op-filter-fields">
@@ -106,18 +111,25 @@ export default function WorkList(){
    {mineWork.loading&&!mineWork.data.length&&<p role="status" className="text-xs">Memuat pekerjaan…</p>}{mineWork.error&&<p role="alert" className="text-xs">{mineWork.error}<Button variant="outline" onClick={()=>void mineWork.refresh()}>Coba lagi</Button></p>}
    <ul className="op-process-work-items">{privateOrders.map(order=>{
     const inet=order.inet??order.inetMasked;
+    const unreadCount=processLayout?incoming.unreadCount(order.id):0;
     return <li key={order.id}><button type="button" data-unopened={processLayout&&isUnopenedOrder(order,user?.id)||undefined} data-selected={selectedOrder===order.id} aria-current={selectedOrder===order.id?'true':undefined} onClick={()=>selectPrivate(order.id)}>
-     <span className="block break-all font-medium">{order.scIn||order.inetMasked||'Order /'+order.command}</span>
+     <span className="flex items-start gap-1.5">
+      <span className="min-w-0 flex-1 break-all font-medium">{order.scIn||order.inetMasked||'Order /'+order.command}</span>
+      {processLayout&&isUnopenedOrder(order,user?.id)&&<span className="op-order-new-badge shrink-0">ORDER BARU</span>}
+      {unreadCount>0&&<span className="op-chat-unread" role="img" aria-label={`${unreadCount} pesan baru belum dibaca`}><MessageSquare aria-hidden="true"/><span className="op-alert-count" aria-hidden="true">{unreadCount}</span></span>}
+     </span>
      <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       {processLayout?commandBadge(order.command):`${order.module} /${order.command}`}
-      <span className={processLayout?'ml-auto shrink-0 tabular-nums':undefined}><WorkTimer order={order} now={now}/></span>
+      <span className={processLayout?'ml-auto flex shrink-0 items-center gap-1.5 tabular-nums':undefined}>
+       {processLayout&&order.escalated&&<span className="op-escalation-badge">ESKALASI</span>}
+       <WorkTimer order={order} now={now} accent={processLayout}/>
+      </span>
       {!processLayout&&processFlags(order)}
      </span>
      {processLayout&&<>
       {(inet||order.snOnt)&&<span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 break-all text-xs text-muted-foreground">
        {inet&&<span>INET {inet}</span>}{order.snOnt&&<span>SN {order.snOnt}</span>}
       </span>}
-      {processFlags(order)}
      </>}
     </button></li>;
    })}</ul>
@@ -126,8 +138,8 @@ export default function WorkList(){
   {selectedOrder?<OrderWorkPanel embedded compactWorkflow={compactWorkflow} id={selectedOrder} orders={mineWork.data} onSelect={selectPrivate} onClose={closePanel} onMobileBack={()=>setSelectedOrder(null)} onChange={async()=>{await Promise.all([refresh(),mineWork.refresh()]);}}/>:<div className="op-process-work-empty"><p>Pilih pekerjaan untuk melihat detail.</p><Button variant="outline" onClick={closePanel}>Kembali ke tabel PROSES CEK</Button></div>}
  </div>:<>
  {loading&&<p role="status" className="mb-2 text-xs text-muted-foreground">{data?'Memperbarui data…':'Memuat pekerjaan…'}</p>}{error&&<div role="alert" className="mb-3 text-sm"><p>{error}</p>{data&&<p>Data terakhir belum berhasil diperbarui.</p>}<Button variant="outline" onClick={()=>void refresh()}>Coba lagi</Button></div>}
- {data&&!data.data.length?<Empty text="Tidak ada pekerjaan sesuai filter."/>:data&&<div className="op-order-table-wrap"><table data-incoming-layout={incomingLayout||undefined} data-process={tab==='process'} className="op-order-table w-full text-left text-sm"><caption className="sr-only">Daftar pekerjaan {area}</caption>
- <thead className="border-b text-xs text-muted-foreground"><tr>{(tab==='process'?(mine?['Identifier Order','Kategori','Durasi']:['Identifier Order','Kategori','Petugas','Durasi','Aksi']):incomingLayout?['Identifier order','Kategori','Status','Petugas','Waktu masuk','Aksi']:['Identifier order','Kategori','Status','Petugas','Waktu masuk','Pengerjaan']).concat(canReadNotes?['CATATAN HD']:[]).map(label=><th key={label} scope="col" className="p-2 font-medium">{label}</th>)}</tr></thead>
+ {data&&!data.data.length?<Empty text="Tidak ada pekerjaan sesuai filter."/>:data&&<div className="op-order-table-wrap"><table data-incoming-layout={incomingLayout||undefined} data-process={tab==='process'} data-b2c-process={processLayout||undefined} className="op-order-table w-full text-left text-sm"><caption className="sr-only">Daftar pekerjaan {area}</caption>
+ <thead className="border-b text-xs text-muted-foreground"><tr>{(tab==='process'?(mine?['Identifier Order','Kategori','Durasi']:['Identifier Order','Kategori','Petugas','Durasi',...(!processLayout?['Aksi']:[])]):incomingLayout?['Identifier order','Kategori','Status','Petugas','Waktu masuk','Aksi']:['Identifier order','Kategori','Status','Petugas','Waktu masuk','Pengerjaan']).concat(canReadNotes?['CATATAN HD']:[],processLayout?['Aksi']:[]).map(label=><th key={label} data-column={label} scope="col" className="p-2 font-medium">{label}</th>)}</tr></thead>
  <tbody>{tableOrders.map(order=>{
   const inProcess=tab==='process';
   const editable=inProcess&&!error&&ownsActiveOrder(order,user?.id);
@@ -138,14 +150,14 @@ export default function WorkList(){
   const feedback=copyFeedback?.id===order.id?copyFeedback:null;
   const note=notesById.get(order.id);
   return <tr key={order.id} data-unopened={processLayout&&isUnopenedOrder(order,user?.id)||undefined} data-selected={selectedOrder===order.id} className="border-b last:border-0 hover:bg-muted/40">
- <td className={incomingLayout?'p-2 align-top md:w-[36%]':'p-2 align-top'}>
-  <div className={inProcess?'grid min-w-0 gap-2 lg:grid-cols-2 lg:gap-4':incomingLayout?'md:[contain:inline-size]':undefined}>
+ <td className={incomingLayout?'p-2':'p-2 align-top'}>
+  <div className={inProcess?(processLayout?'grid min-w-0 gap-1.5':'grid min-w-0 gap-2 lg:grid-cols-2 lg:gap-4'):incomingLayout?'md:[contain:inline-size]':undefined}>
    <div className={inProcess?'flex min-w-0 items-start gap-1.5':'min-w-0'}>
     {inProcess&&identifier&&<Button variant="ghost" size="icon-xs" className="-mt-0.5 max-sm:min-w-10" aria-label="Salin identifier order" title="Salin identifier order" onClick={()=>void copyIdentifier(order.id,identifier)}>{feedback?.copied?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}</Button>}
     <div className="min-w-0">
      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       <Link data-order-id={order.id} aria-haspopup={inProcess&&String(order.ownerId)===String(user?.id)?undefined:'dialog'} className="max-w-full break-all font-medium text-primary underline" to={`/orders/${order.id}`} onClick={event=>openOrder(event,order.id)}>{identifier||'Order /'+order.command}</Link>
-      {!processLayout&&processFlags(order)}
+      <div className="flex flex-wrap gap-1">{processFlags(order)}</div>
       {validDate&&!inProcess&&!incomingLayout&&<Actions key={`${user?.id}:${order.id}`} compact order={order} refresh={refresh}/>}
      </div>
      {inProcess?(processInet||order.snOnt)&&<p className="mt-1 flex flex-wrap gap-x-2 gap-y-1 break-all text-xs tabular-nums text-muted-foreground">
@@ -154,23 +166,26 @@ export default function WorkList(){
      {inProcess&&<span role="status" className={feedback&&!feedback.copied?'text-xs text-destructive':'sr-only'}>{feedback&&(feedback.copied?'Identifier tersalin.':'Gagal menyalin. Pilih teks untuk menyalinnya.')}</span>}
     </div>
    </div>
-   {(purpose||processLayout)&&<div className="min-w-0 space-y-1">{purpose&&<p className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{purpose}</p>}
-    {processLayout&&<div className="flex flex-wrap gap-1">{processFlags(order)}</div>}</div>}
+   {purpose&&<p className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{purpose}</p>}
   </div>
  </td>
 
- {tab==='process'?<><td data-label="Kategori" className="p-2 text-xs">{processLayout?commandBadge(order.command):<>{order.module}<span className="block text-muted-foreground">/{order.command}</span></>}</td>{!mine&&<td data-label="Petugas" className="p-2 text-xs">{order.ownerName||'Belum PICK'}</td>}<td data-label="Durasi" className="p-2 text-xs tabular-nums"><WorkTimer order={order} now={now}/></td>{!mine&&<td data-label="Aksi" className="p-2"><Actions key={`${user?.id}:${order.id}`} compact takeoverOnly order={order} refresh={refresh}/></td>}</>:<><td data-label="Kategori" className="p-3 text-xs">
+ {tab==='process'?<><td data-label="Kategori" className="p-2 text-xs">{processLayout?commandBadge(order.command):<>{order.module}<span className="block text-muted-foreground">/{order.command}</span></>}</td>{!mine&&<td data-label="Petugas" className="p-2 text-xs">{order.ownerName||'Belum PICK'}</td>}<td data-label="Durasi" className="p-2 text-xs tabular-nums"><WorkTimer order={order} now={now} accent={processLayout}/></td>{!processLayout&&!mine&&<td data-label="Aksi" className="p-2"><Actions key={`${user?.id}:${order.id}`} compact takeoverOnly order={order} refresh={refresh}/></td>}</>:<><td data-label="Kategori" className="p-3 text-xs">
  {incomingLayout?<div className="op-incoming-line">{commandBadge(order.command)}</div>:<>{order.module}<span className="block text-muted-foreground">/{order.command}</span></>}
  </td>
  <td data-label="Status" className="p-3"><div className={incomingLayout?'op-incoming-line':undefined}><WorkStatusBadge status={order.status} decision={order.decision}/></div></td>
  <td data-label="Petugas" className="p-3 text-xs"><div className={incomingLayout?'op-incoming-line':undefined}>{order.ownerName||'Belum PICK'}</div></td>
- <td data-label="Waktu masuk" className="p-3 text-xs"><div className={incomingLayout?'op-incoming-line':undefined}>{incomingLayout?minutesSince(order.receivedAt,now):new Date(order.receivedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB'}</div></td>{incomingLayout&&<td className="op-incoming-actions w-px p-2 align-top">{validDate&&<Actions key={`${user?.id}:${order.id}`} compact order={order} refresh={refresh}/>}</td>}{!incomingLayout&&<td data-label="Pengerjaan" className="p-3 text-xs tabular-nums"><WorkTimer order={order} now={now}/><FeedbackStatus feedback={order.feedback}/></td>}</>}{canReadNotes&&<td data-label="CATATAN HD" className="max-w-64 p-2 align-top text-xs max-sm:col-span-full max-sm:max-w-none">
- {inProcess?<HdNoteField key={`${user?.id}:${editable}`} id={order.id} note={note} compact editable={editable} readError={tableNotes.error} refresh={()=>{void tableNotes.refresh();void refresh();}}/>:<p className="line-clamp-2 whitespace-pre-wrap break-words" title={note?.text}>{tableNotes.error?'Catatan belum tersedia':note?.text||'—'}</p>}
+ <td data-label="Waktu masuk" className="p-3 text-xs"><div className={incomingLayout?'op-incoming-line':undefined}>{incomingLayout?minutesSince(order.receivedAt,now):new Date(order.receivedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB'}</div></td>{incomingLayout&&<td data-label="Aksi" className="op-incoming-actions p-2">{validDate&&<Actions key={`${user?.id}:${order.id}`} compact pickSize order={order} refresh={refresh}/>}</td>}{!incomingLayout&&<td data-label="Pengerjaan" className="p-3 text-xs tabular-nums"><WorkTimer order={order} now={now}/><FeedbackStatus feedback={order.feedback}/></td>}</>}{canReadNotes&&<td data-label="CATATAN HD" className="max-w-64 p-2 align-top text-xs max-sm:col-span-full max-sm:max-w-none">
+ {inProcess?<HdNoteField key={user?.id} id={order.id} note={note} compact editable={editable} readError={tableNotes.error} refresh={()=>{void tableNotes.refresh();void refresh();}}/>:<p className="line-clamp-2 whitespace-pre-wrap break-words" title={note?.text}>{tableNotes.error?'Catatan belum tersedia':note?.text||'—'}</p>}
+ </td>}
+ {processLayout&&<td data-label="Aksi" className="op-process-actions p-2">
+  {editable?<Actions key={`${user?.id}:${order.id}`} quick order={order} refresh={refresh} escalationEnabled={data.capabilities?.escalate===true}/>
+   :!error&&!mine&&<Actions key={`${user?.id}:${order.id}`} compact takeoverOnly order={order} refresh={refresh}/>}
  </td>}</tr>;})}</tbody></table></div>}
  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4"><span className="text-xs text-muted-foreground">Halaman {page}</span><div className="flex gap-2"><Button variant="outline" disabled={loading||page<=1} onClick={()=>setPage(p=>p-1)}>Sebelumnya</Button><Button variant="outline" disabled={loading||!data?.hasMore||page>=10000} onClick={()=>setPage(p=>p+1)}>Berikutnya</Button></div></div>
  </>}
  </Section>
- {!processWorkspaceVisible&&<OrderNotifications area={area} showSoundControl={false}/>}
+ {!processWorkspaceVisible&&!compactWorkflow&&<OrderNotifications area={area} showSoundControl={false} showArrivalBanner/>}
  {selectedOrder&&!inlineWorkspace&&<OrderWorkPanel compactWorkflow={compactWorkflow} id={selectedOrder} orders={data?.data||[]} onSelect={setSelectedOrder} onClose={closePanel} onChange={refresh}/>}
  {!processWorkspaceVisible&&<Link className="text-sm text-primary underline" to="/recap">Dashboard Rekap</Link>}
  </>;

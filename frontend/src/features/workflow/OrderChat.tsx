@@ -7,8 +7,8 @@ import { cookieFetch } from '../operational/cookie-http';
 import { operationsBase, request } from './api';
 import { readChatDraft, saveChatDraft, type PendingReply } from './chat-draft';
 import { useUnsentChatWarning } from './unsent-chat';
-import type { Work } from './model';
-import {saveCursor,validSequence} from './incoming-cursor';
+import { areaIncludes, type Work } from './model';
+import {markIncomingSeen,saveCursor,validSequence} from './incoming-cursor';
 export type ChatMessage = { id: string; sequence?:string; direction: string; text: string; userName: string; at: string; status: string; telegramMessageId: string | null; replyTo: string | null; attempts: number; hasPhoto?: boolean };
 
 type ChatPage = { data: ChatMessage[]; hasMore: boolean; routeActive?: boolean; photosEnabled?: boolean };
@@ -256,12 +256,13 @@ export default function OrderChat({ id, order, onChange, actions, originalMessag
     if(messages.loading||messages.error||!messages.data||order?.status!=='IN_PROGRESS'||String(order.ownerId)!==account)return;
     const root=history.current;if(!root)return;
     const visible=new Set<Element>();
-    const mark=()=>{if(document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;for(const element of visible){const sequence=element.getAttribute('data-incoming-sequence');if(validSequence(sequence)&&!saveCursor(account,id,sequence))setCursorWarning(true);}};
+    const markRead=areaIncludes('B2C',[order.module])?markIncomingSeen:saveCursor;
+    const mark=()=>{if(document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;for(const element of visible){const sequence=element.getAttribute('data-incoming-sequence');if(validSequence(sequence)&&!markRead(account,id,sequence))setCursorWarning(true);}};
     const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(entry.isIntersecting)visible.add(entry.target);else visible.delete(entry.target);}mark();},{threshold:0.1});
     root.querySelectorAll('[data-incoming-sequence]').forEach(element=>observer.observe(element));
     document.addEventListener('visibilitychange',mark);
     return()=>{observer.disconnect();document.removeEventListener('visibilitychange',mark);};
-  },[account,id,page,messages.data,messages.loading,messages.error,older.older,order?.status,order?.ownerId]);
+  },[account,id,page,messages.data,messages.loading,messages.error,older.older,order?.status,order?.ownerId,order?.module]);
   function addPhotos(selected: File[]) {
     if (!canAttach || !selected.length) return;
     if (selected.length + files.length > 10) {
