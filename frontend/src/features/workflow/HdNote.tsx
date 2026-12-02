@@ -1,76 +1,98 @@
-import { useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useEffectEvent, useSyncExternalStore } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWorkData } from './hooks';
 import { request } from './api';
 import { ownsActiveOrder, type Work } from './model';
 
 export type HdNoteData = { id: string; text: string; updatedBy: number | null; updatedAt: string | null };
+type NoteDraft = {
+  draft?: string;
+  saving?: symbol;
+  error?: string;
+  saved?: { source: HdNoteData; text: string };
+};
+const empty: NoteDraft = {};
+const drafts = new Map<string, NoteDraft>();
+const listeners = new Set<() => void>();
+const read = (key: string) => drafts.get(key) ?? empty;
+function update(key: string, value: NoteDraft) {
+  if (Object.keys(value).length) drafts.set(key, value);
+  else drafts.delete(key);
+  listeners.forEach(listener => listener());
+}
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+export function clearHdNoteDrafts() {
+  drafts.clear();
+  listeners.forEach(listener => listener());
+}
 
 export function HdNoteField({ id, note, editable, readError, refresh, compact = false }: {
-  id: string;
-  note?: HdNoteData;
-  editable: boolean;
-  readError: string;
-  refresh: () => void;
-  compact?: boolean;
+  id: string; note?: HdNoteData; editable: boolean; readError: string; refresh: () => void; compact?: boolean;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [saved, setSaved] = useState<{ source?: HdNoteData; text: string } | null>(null);
-  const text = saved && saved.source === note ? saved.text : note?.text;
-  const buttonClass = compact ? 'px-2 text-xs' : 'min-h-11';
-  const canEdit = editable && Boolean(note) && !readError;
+  const { user } = useAuth();
+  const key = `${user?.id}:${id}`;
+  const state = useSyncExternalStore(subscribe, () => read(key));
+  const saved = state.saved;
+  const waitingForRefresh = saved && (!note || note.updatedAt === saved.source.updatedAt && note.text === saved.source.text);
+  const text = waitingForRefresh ? saved.text : note?.text ?? '';
+  const canEdit = editable && !!note && !readError;
+
+  useEffect(() => {
+    if (!saved || waitingForRefresh || read(key).saved !== saved) return;
+    const { saved: _saved, ...current } = read(key);
+    update(key, current);
+  }, [key, saved, waitingForRefresh]);
 
   async function save() {
-    if (!canEdit || busy || draft === null) return;
-    setBusy(true);
-    setError('');
+    const current = read(key);
+    if (!canEdit || !note || current.saving || current.draft === undefined) return;
+    const value = current.draft;
+    if (value.trim() === text && !current.error) {
+      update(key, current.saved ? { saved: current.saved } : {});
+      return;
+    }
+    const saving = Symbol();
+    update(key, { ...current, saving, error: undefined });
     try {
-      const result = await request<{ text: string }>(`/orders/${id}/hd-note`, { text: draft });
-      setSaved({ source: note, text: result.text });
-      setDraft(null);
+      const result = await request<{ text: string }>(`/orders/${id}/hd-note`, { text: value });
+      const latest = read(key);
+      if (latest.saving !== saving) return;
+      const remaining = latest.draft === value ? undefined : latest.draft;
+      update(key, { saved: { source: note, text: result.text }, ...(remaining === undefined ? {} : { draft: remaining }) });
       refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Catatan belum tersimpan');
-      refresh();
-    } finally {
-      setBusy(false);
+    } catch (error) {
+      const latest = read(key);
+      if (latest.saving !== saving) return;
+      update(key, { ...latest, saving: undefined, error: error instanceof Error ? error.message : 'Catatan belum tersimpan' });
     }
   }
 
-  return (
-    <div className="min-w-0 space-y-1">
-      {canEdit && draft !== null ? (
-        <div className="space-y-2">
-          <textarea aria-label="Isi Catatan HD" rows={compact ? 2 : 3} maxLength={2000} disabled={busy} className={compact ? "block w-full rounded-lg border bg-background p-1.5 text-base sm:text-xs" : "block w-full rounded-lg border bg-background p-2 text-base sm:text-sm"} value={draft} onChange={event => setDraft(event.target.value)} />
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" className={buttonClass} disabled={busy} onClick={() => void save()}>{busy ? 'Menyimpan…' : 'Simpan Catatan'}</Button>
-            <Button size="sm" className={buttonClass} variant="ghost" disabled={busy} onClick={() => { setDraft(null); setError(''); }}>Batal</Button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{readError ? 'Catatan belum tersedia' : text || '—'}</p>
-          {canEdit && <Button size="sm" variant="outline" className={buttonClass} onClick={() => { setDraft(text ?? ''); setSaved(null); setError(''); }}>{text ? 'Edit catatan' : 'Tambah catatan'}</Button>}
-        </>
-      )}
-      {saved && <p role="status">Catatan tersimpan.</p>}
-      {error && <p role="alert">{error}</p>}
-      {readError && <Button variant="ghost" size="sm" onClick={refresh}>Muat ulang catatan</Button>}
-    </div>
-  );
+  const autosave = useEffectEvent(save);
+  useEffect(() => {
+    if (!canEdit || state.draft === undefined || state.saving || state.error) return;
+    const timer = setTimeout(() => void autosave(), 700);
+    return () => clearTimeout(timer);
+  }, [canEdit, state.draft, state.saving, state.error]);
+
+  return <div className="op-hd-note min-w-0">
+    <textarea aria-label="Catatan HD" placeholder="CATATAN HD" rows={compact ? 2 : 3} maxLength={2000}
+      className="block w-full resize-y rounded-lg border bg-background p-2 text-base sm:text-xs"
+      readOnly={!canEdit} value={state.draft ?? text}
+      onChange={event => update(key, { ...read(key), draft: event.target.value, error: undefined })}
+      onBlur={() => { if (!read(key).error) void save(); }} />
+    {state.saving && <p role="status" className="text-[10px] text-muted-foreground">Menyimpan…</p>}
+    {!state.saving && state.error && <p role="alert" className="text-xs text-destructive">{state.error}{canEdit &&
+      <> <button type="button" className="underline" onClick={() => void save()}>Coba simpan lagi</button></>}</p>}
+    {readError && <p role="alert" className="text-xs text-muted-foreground">Catatan belum tersedia. <button type="button" className="underline" onClick={refresh}>Muat ulang</button></p>}
+  </div>;
 }
 
 export default function HdNote({ order, verified, compact = false }: { order: Work; verified: boolean; compact?: boolean }) {
   const { user } = useAuth();
-  const notes = useWorkData<{ data: HdNoteData[] }>('/order-notes?ids=' + encodeURIComponent(order.id));
-  const editable = verified && ownsActiveOrder(order, user?.id);
-  return (
-    <details aria-label="Catatan HD" className={compact ? "rounded-lg border px-3 py-1.5 open:space-y-2 open:pb-3" : "space-y-2 rounded-lg border p-3"}>
-      <summary className="cursor-pointer text-sm font-semibold">CATATAN HD</summary>
-      <HdNoteField key={String(editable)} id={order.id} note={notes.data?.data.find(row => row.id === order.id)} editable={editable} readError={notes.error} refresh={() => void notes.refresh()} />
-    </details>
-  );
+  const notes = useWorkData<{ data: HdNoteData[] }>('/order-notes?ids=' + encodeURIComponent(order.id), { area: order.module });
+  return <HdNoteField id={order.id} note={notes.data?.data.find(row => row.id === order.id)}
+    editable={verified && ownsActiveOrder(order, user?.id)} readError={notes.error} compact={compact} refresh={() => void notes.refresh()} />;
 }

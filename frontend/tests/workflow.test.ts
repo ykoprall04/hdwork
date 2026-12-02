@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {duration,workDuration,visibleActions,areaIncludes,scopeKey,type Work} from '../src/features/workflow/model.ts';
+import {activeDurationTone,duration,workDuration,visibleActions,areaIncludes,scopeKey,type Work} from '../src/features/workflow/model.ts';
 import {readDraft,saveDraft,clearDrafts} from '../src/features/workflow/drafts.ts';
 import {connectLive} from '../src/features/workflow/live.ts';
 const order={id:'a',status:'IN_PROGRESS',ownerId:1,command:'order',duplicateOf:null} as Work;
@@ -36,3 +36,14 @@ test('completed timer freezes at server finishedAt, missing terminal timestamp n
 });
 
 test('module authorization hides duplicate and claim actions outside the account scope',()=>{const duplicate={...order,status:'DUPLICATE',module:'TIAL',decision:null,duplicateOf:'canonical'} as Work;assert.deepEqual(visibleActions(duplicate,{id:1,role:'HD',modules:['REQ']}),[]);assert.deepEqual(visibleActions(duplicate,{id:1,role:'HD',modules:['TIAL']}),['CONTINUE_DUPLICATE','REJECT_DUPLICATE']);});
+
+test('active duration accents change exactly at 15 and 60 minutes without changing display format', () => {
+ const order={status:'IN_PROGRESS',startedAt:'2026-12-02T00:00:00Z',finishedAt:null};
+ const start=Date.parse(order.startedAt);
+ for(const [ms,tone,label] of [[0,'short','00:00'],[899999,'short','00:14'],[900000,'medium','00:15'],[3599999,'medium','00:59'],[3600000,'long','01:00']] as const){
+  assert.equal(activeDurationTone(order,start+ms),tone);
+  assert.equal(workDuration(order,start+ms),label);
+ }
+ assert.equal(activeDurationTone({...order,status:'DONE'},start),undefined);
+ assert.equal(activeDurationTone({...order,startedAt:null},start),undefined);
+});

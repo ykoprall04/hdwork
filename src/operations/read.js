@@ -14,6 +14,7 @@ function processSerial(row){
 }
 async function readTx(pool,fn){const c=await pool.getConnection();try{await c.query('SET TRANSACTION READ ONLY');await c.beginTransaction();const result=await fn(c);await c.commit();return result;}catch(e){await c.rollback();throw e;}finally{c.release();}}
 const aggregateInFlight=new WeakMap();
+const capabilities=user=>({escalate:user.username!=='trial_yanto',completionConfirmation:true});
 function reader(pool){return {
  async list(query,user){
   const f=filters(query,user),w=where(f,user);
@@ -32,14 +33,14 @@ function reader(pool){return {
   const [rows]=await pool.execute(`SELECT ${projection}${purpose}${serial}${processFields}${joins} WHERE ${w.sql} ORDER BY ${sort} LIMIT 26 OFFSET ?`,[...w.values,(f.page-1)*25]);
   const data=rows.slice(0,25).map(row=>({...dto(row),...(stableProcess?{escalated:Number(row.escalated)===1}:{}),...(process?{inet:row.inet||null,snOnt:processSerial(row)}:{}),...(process&&row.command==='config_psb'&&row.psb_purpose?{purpose:row.psb_purpose}:{})}));
   await attachFeedback(pool,data);
-  return {data,page:f.page,hasMore:rows.length>25,serverNow:new Date().toISOString()};
+  return {data,page:f.page,hasMore:rows.length>25,serverNow:new Date().toISOString(),...(stableProcess?{capabilities:capabilities(user)}:{})};
  },
  async detail(id,user,page=1){uuid(id);if(!Number.isInteger(page)||page<1||page>10000)throw fail();return readTx(pool,async c=>{
  const f=filters({},user),w=where(f,user,{recap:true});const [[row]]=await c.execute(`SELECT ${projection},o.command_fields,o.raw_text${joins} WHERE o.id=? AND ${w.sql}`,[id,...w.values]);if(!row)throw fail(404);
  const [events]=await c.execute("SELECT a.id,a.action,a.from_status,a.to_status,a.detail,a.user_id,u.name,DATE_FORMAT(a.created_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS at FROM hd2_audit a LEFT JOIN users u ON u.id=a.user_id WHERE a.order_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT 26 OFFSET ?",[id,(page-1)*25]);
  let previous=null;if(row.duplicate_of){const [[prior]]=await c.execute(`SELECT ${projection}${joins} WHERE o.id=? AND ${w.sql}`,[row.duplicate_of,...w.values]);if(prior)previous=dto(prior);}
  const specs={...require('../../contracts/b2c-commands.json'),...require('../../contracts/workspace-commands.json')};const spec=specs[row.command];const original=json(row.command_fields);const fields={};for(const key of spec?[...spec.required,...spec.optional,...(['order','config_psb'].includes(row.command)?['odp','ip_olt','slot','port','valins_id']:[]),...(row.command==='config_psb'?['TIPE ONT BARU']:[])]:[]){const value=original?.[key];fields[key]=key.includes('NIK')?(value?'Disamarkan':null):/^(?:NO INET|NO INTERNET|NO VOICE|NO INET\/TELP)$/.test(key)?(value?'••••'+String(value).slice(-4):null):value??null;}
- const data=dto(row);await attachFeedback(c,[data]);return {data,fields,capabilities:{escalate:user.username!=='trial_yanto',completionConfirmation:true},originalMessage:typeof row.raw_text==='string'?row.raw_text:null,requestText:(row.command==='req'||row.command===null)&&typeof row.raw_text==='string'?row.raw_text.replace(/^\s*\/req(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)/i,''):null,previous,history:events.slice(0,25).map(e=>{const d=json(e.detail);return {id:e.id,action:e.action,from:e.from_status,to:e.to_status,at:e.action==='ORDER_RECEIVED'||e.action==='DUPLICATE_ORDER_RECORDED'?new Date(Number(row.telegram_timestamp)*1000).toISOString():e.at,actor:d?.actorUsername||d?.actorName||e.name||'Sistem / Telegram',actorUsername:d?.actorUsername||null,note:d?.note||d?.reason||null,previousOwnerId:d?.previousOwnerId||null,previousOwnerName:d?.previousOwnerName||null,ownerId:d?.ownerId||null};}),page,hasMore:events.length>25,serverNow:new Date().toISOString()};
+ const data=dto(row);await attachFeedback(c,[data]);return {data,fields,capabilities:capabilities(user),originalMessage:typeof row.raw_text==='string'?row.raw_text:null,requestText:(row.command==='req'||row.command===null)&&typeof row.raw_text==='string'?row.raw_text.replace(/^\s*\/req(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)/i,''):null,previous,history:events.slice(0,25).map(e=>{const d=json(e.detail);return {id:e.id,action:e.action,from:e.from_status,to:e.to_status,at:e.action==='ORDER_RECEIVED'||e.action==='DUPLICATE_ORDER_RECORDED'?new Date(Number(row.telegram_timestamp)*1000).toISOString():e.at,actor:d?.actorUsername||d?.actorName||e.name||'Sistem / Telegram',actorUsername:d?.actorUsername||null,note:d?.note||d?.reason||null,previousOwnerId:d?.previousOwnerId||null,previousOwnerName:d?.previousOwnerName||null,ownerId:d?.ownerId||null};}),page,hasMore:events.length>25,serverNow:new Date().toISOString()};
  });},
  async recap(query,user){const f=filters(query,user,{recap:true}),w=where(f,user,{recap:true});const who=f.hd;
  let pending=aggregateInFlight.get(pool);if(!pending){pending=new Map();aggregateInFlight.set(pool,pending);}const key=JSON.stringify([w.sql,w.values,who]);if(pending.has(key))return pending.get(key);

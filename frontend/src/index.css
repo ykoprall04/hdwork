@@ -946,19 +946,79 @@ body {
 .op-incoming-command[data-command="order"] { --command-accent: #7ad500; }
 .op-incoming-command:is([data-command="mo"], [data-command="req"]) { --command-accent: #eab308; }
 
-@media (max-width: 767px) {
-  .op-order-table[data-incoming-layout] tr { grid-template-columns: minmax(0, 1fr) auto; }
-  .op-order-table[data-incoming-layout] td:first-child { grid-column: 1; }
-  .op-order-table[data-incoming-layout] .op-incoming-actions { grid-column: 2; grid-row: 1; width: auto; justify-self: end; }
+/* Operational B2C queue and compact status indicators. */
+.op-alert-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding-inline: .25rem;
+  border-radius: 999px;
+  background: #bd263c;
+  color: white;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.op-chat-unread { display:inline-flex; align-items:center; gap:3px; flex-shrink:0; color:var(--primary); }
+.op-chat-unread svg { width:14px; height:14px; }
+.op-duration {
+  display:inline-block;
+  white-space:nowrap;
+  border-radius:5px;
+  padding:2px 6px;
+  background:color-mix(in srgb,var(--duration-color) 12%,transparent);
+  color:var(--duration-color);
+  font-weight:600;
+}
+.op-duration[data-tone="short"] { --duration-color:#187246; }
+.op-duration[data-tone="medium"] { --duration-color:#9a4c12; }
+.op-duration[data-tone="long"] { --duration-color:#b4273f; }
+.dark .op-duration[data-tone="short"] { --duration-color:#79dfa5; }
+.dark .op-duration[data-tone="medium"] { --duration-color:#f6ae72; }
+.dark .op-duration[data-tone="long"] { --duration-color:#ff9aac; }
+.op-page .op-pick { width:58px; height:28px; min-height:28px; }
+.op-quick-actions [data-highlighted] { background:var(--muted); outline:none; }
+.op-hd-note textarea { min-height:40px; }
+.op-work-panel[data-workflow-detail]:not(.op-process-detail) { top:72px; height:auto; }
+
+@media (max-width: 420px) {
+  .op-topbar:has(.op-waiting-indicator) .op-header-status { padding-inline:8px; }
+  .op-topbar:has(.op-waiting-indicator) .op-header-status-label {
+    position:absolute;
+    width:1px;
+    height:1px;
+    overflow:hidden;
+    clip-path:inset(50%);
+  }
 }
 
 @media (min-width: 768px) {
-  .op-order-table[data-incoming-layout] td[data-label] { padding-block: 8px; vertical-align: top; }
-  .op-incoming-line { display: flex; min-height: 1.75rem; align-items: center; }
-  .op-order-table[data-incoming-layout] td:is([data-label="Petugas"], [data-label="Waktu masuk"]) .op-incoming-line {
-    display: block;
-    line-height: 1.75rem;
-  }
+  .op-order-table:is([data-incoming-layout], [data-b2c-process]) { table-layout:fixed; }
+  .op-order-table:is([data-incoming-layout], [data-b2c-process]) td { padding:8px; vertical-align:middle; }
+  .op-order-table[data-incoming-layout] th:nth-child(1) { width:31%; }
+  .op-order-table[data-incoming-layout] th:nth-child(2) { width:14%; }
+  .op-order-table[data-incoming-layout] th:nth-child(3) { width:17%; }
+  .op-order-table[data-incoming-layout] th:nth-child(5) { width:15%; }
+  .op-order-table[data-incoming-layout] th:last-child { width:4.75rem; }
+  .op-order-table[data-b2c-process] th:first-child { width:34%; }
+  .op-order-table[data-b2c-process] th:nth-child(2) { width:13%; }
+  .op-order-table[data-b2c-process] th:last-child { width:6.5rem; }
+  .op-order-table[data-b2c-process] td[data-label="CATATAN HD"] { max-width:none; }
+  .op-order-table[data-b2c-process] th[data-column="Durasi"] { width:5.5rem; }
+  .op-order-table[data-b2c-process]:has(th[data-column="Petugas"]) th[data-column="CATATAN HD"] { width:28%; }
+  .op-order-table[data-b2c-process] td[data-label="Petugas"] { overflow-wrap:anywhere; }
+}
+
+@media (max-width: 767px) {
+  .op-order-table[data-incoming-layout] tr { grid-template-columns: minmax(0, 1fr) auto; }
+  .op-order-table[data-incoming-layout] td:first-child { grid-column:1; }
+  .op-order-table[data-incoming-layout] .op-incoming-actions { grid-column:2; grid-row:1; justify-self:end; }
+  .op-order-table[data-incoming-layout] .op-incoming-actions::before,
+  .op-order-table[data-b2c-process] td[data-label="CATATAN HD"]::before { content:none; }
+  .op-order-table[data-b2c-process] td[data-label="CATATAN HD"] { grid-column:1; max-width:none; }
+  .op-order-table[data-b2c-process] .op-process-actions { grid-column:2; justify-self:end; }
+  .op-order-table[data-b2c-process] tr { grid-template-columns:minmax(0, 1fr) minmax(5rem, auto); }
 }
 
 .op-order-table tr[data-unopened="true"], .op-process-work-items button[data-unopened="true"] {

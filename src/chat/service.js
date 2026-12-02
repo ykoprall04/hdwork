@@ -67,9 +67,20 @@ function createChat({readPool,writePool,photosEnabled=process.env.HDWORK2_CHAT_P
  const service={
   async incomingSummary(query,user){
    if(user.username==='trial_yanto')throw fail(403);
-   if(Object.keys(query).some(k=>k!=='area'))throw fail();
-   const f=require('../operations/policy').filters({...query,tab:'process',mine:'true'},user),w=require('../operations/policy').where(f,user);
-   const [rows]=await readPool.execute(`SELECT o.id,COALESCE((SELECT MAX(m.seq) FROM hd2_chat_messages m WHERE m.order_id=o.id AND m.direction='IN' AND m.reply_to_id IS NOT NULL),0) AS sequence FROM hd2_orders o WHERE ${w.sql}` ,w.values);
+   if(Object.keys(query).some(k=>!['area','includeSequences'].includes(k)))throw fail();
+   const {area,includeSequences}=query;
+   if(includeSequences!==undefined&&(includeSequences!=='1'||!['TIAL','LOGIC'].includes(area)))throw fail();
+   const f=require('../operations/policy').filters({...(area===undefined?{}:{area}),tab:'process',mine:'true'},user),w=require('../operations/policy').where(f,user);
+   const replies="FROM hd2_chat_messages m WHERE m.order_id=o.id AND m.direction='IN' AND m.reply_to_id IS NOT NULL";
+   if(includeSequences){
+    const [rows]=await readPool.execute(`SELECT o.id, (SELECT JSON_ARRAYAGG(CAST(m.seq AS CHAR)) ${replies}) AS sequences FROM hd2_orders o WHERE ${w.sql}`,w.values);
+    return {data:rows.map(row=>{
+     const sequences=(typeof row.sequences==='string'?JSON.parse(row.sequences):row.sequences)??[];
+     const sequence=sequences.reduce((latest,current)=>current.length>latest.length||current.length===latest.length&&current>latest?current:latest,'0');
+     return {id:row.id,sequence,sequences};
+    })};
+   }
+   const [rows]=await readPool.execute(`SELECT o.id,COALESCE((SELECT MAX(m.seq) ${replies}),0) AS sequence FROM hd2_orders o WHERE ${w.sql}` ,w.values);
    return {data:rows.map(r=>({id:r.id,sequence:String(r.sequence)}))};
   },
   async conversations(query,user){if(user.username==='trial_yanto')throw fail(403);if(Object.keys(query).some(k=>!['page','area'].includes(k)))throw fail();const n=page(query.page),modules=scope(user).filter(m=>!query.area||(query.area==='TIAL'?['TIAL','REQ'].includes(m):query.area==='LOGIC'?m.startsWith('LOGIC'):false));if(query.area&&!['TIAL','LOGIC'].includes(query.area))throw fail();const [rows]=await readPool.execute(`SELECT o.id,o.sc_in AS reference,o.access_module AS module,o.status,o.version,o.owner_user_id AS ownerId,u.name AS ownerName,DATE_FORMAT(o.started_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS startedAt,DATE_FORMAT(o.finished_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS finishedAt,o.duplicate_of AS duplicateOf,o.duplicate_decision AS decision,o.command FROM hd2_orders o LEFT JOIN users u ON u.id=o.owner_user_id WHERE o.access_module IN (${modules.map(()=>'?').join(',')||"''"}) AND o.command IN ('order','req','config_psb','mo','assuren','b2b','replacement') ORDER BY o.telegram_timestamp DESC,o.id DESC LIMIT 26 OFFSET ?`,[...modules,(n-1)*25]);return {data:rows.slice(0,25),page:n,hasMore:rows.length>25};},

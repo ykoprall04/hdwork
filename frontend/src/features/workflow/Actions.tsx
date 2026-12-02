@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
+import { Menu } from '@base-ui/react/menu';
+import { Ellipsis } from 'lucide-react';
 import { request } from './api';
 import { visibleActions, labels, type Work } from './model';
 import { readDraft, saveDraft, removeDraft } from './drafts';
 import { readPendingAction, savePendingAction, type ActionPayload } from './pending-action';
+import { useWaitingOrders } from './WaitingOrders';
 
 function Confirmation({ action, ownerName, note, busy, error, change, confirm, cancel }: { action: string; ownerName: string; note: string; busy: boolean; error: string; change: (value: string) => void; confirm: () => void; cancel: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -21,8 +24,9 @@ function Confirmation({ action, ownerName, note, busy, error, change, confirm, c
     </form>
   </dialog>;
 }
-export default function Actions({ order, refresh, compact = false, takeoverOnly = false, escalationEnabled = false }: { order: Work; refresh: () => Promise<void>; compact?: boolean; takeoverOnly?: boolean; escalationEnabled?: boolean }) {
+export default function Actions({ order, refresh, compact = false, takeoverOnly = false, escalationEnabled = false, quick = false, pickSize = false }: { order: Work; refresh: () => Promise<void>; compact?: boolean; takeoverOnly?: boolean; escalationEnabled?: boolean; quick?: boolean; pickSize?: boolean }) {
   const { user } = useAuth();
+  const waiting = useWaitingOrders();
   const account = String(user?.id);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [confirmation, setConfirmation] = useState<string | null>(null);
@@ -50,7 +54,7 @@ export default function Actions({ order, refresh, compact = false, takeoverOnly 
       if (body.action === 'ESCALATE') setEscalation('');
       setConfirmation(null);
       setNotice(body.action === 'ESCALATE' ? 'Eskalasi dicatat. Order tetap PROSES CEK; balasan masuk antrean Courier.' : 'Tindakan berhasil disimpan.');
-      await Promise.allSettled([refresh()]);
+      await Promise.allSettled([refresh(), ...(body.action === 'PICK' ? [waiting.refresh()] : [])]);
     } catch (cause) {
       if ([400, 401, 403, 404, 409].includes((cause as { status?: number }).status || 0)) { savePendingAction(account, order.id, null); setUncertain(null); }
       else { setUncertain(body); setConfirmation(null); }
@@ -71,10 +75,20 @@ export default function Actions({ order, refresh, compact = false, takeoverOnly 
     };
     void submit(body);
   }
-  return <div className={compact ? 'space-y-1' : 'space-y-3'}>
-    {!compact && (draft.done || draft.failed) && !actions.includes('DONE') && <p role="status" className="text-xs text-muted-foreground">Pemilik atau status order telah berubah. Draft tetap lokal dan tidak dikirim otomatis.</p>}
-    <div className="flex flex-wrap gap-2">{actions.filter(action => (!compact || !['DONE', 'FAILED', 'ESCALATE', 'REOPEN'].includes(action)) && (!takeoverOnly || action === 'TAKEOVER')).map(action => <Button key={action} size="sm" disabled={busy || Boolean(uncertain) || (action === 'ESCALATE' && !escalationEnabled)} variant={action === 'FAILED' ? 'destructive' : action === 'ESCALATE' || action === 'REJECT_DUPLICATE' ? 'outline' : 'default'} onClick={() => act(action)}>{labels[action]}</Button>)}</div>
-    {!compact && actions.includes('ESCALATE') && !escalationEnabled && <p className="text-xs text-muted-foreground">ESKALASI memerlukan backend B2C terbaru. Tindakan belum tersedia pada server ini.</p>}
+  const quickActions = ['DONE', 'ESCALATE', 'FAILED'].filter(action => actions.includes(action));
+  return <div className={compact || quick ? 'space-y-1' : 'space-y-3'}>
+    {!compact && !quick && (draft.done || draft.failed) && !actions.includes('DONE') && <p role="status" className="text-xs text-muted-foreground">Pemilik atau status order telah berubah. Draft tetap lokal dan tidak dikirim otomatis.</p>}
+    {quick ? quickActions.length > 0 && <Menu.Root>
+      <Menu.Trigger render={<Button size="icon-sm" variant="outline" aria-label={'Aksi pekerjaan ' + (order.scIn || order.inetMasked || order.command)} />}
+        disabled={busy || Boolean(uncertain)}><Ellipsis aria-hidden="true" /></Menu.Trigger>
+      <Menu.Portal><Menu.Positioner align="end" sideOffset={6} collisionPadding={12} className="z-50">
+        <Menu.Popup className="op-quick-actions rounded-lg border bg-card p-1 text-sm text-foreground shadow-lg">
+          {quickActions.map(action => <Menu.Item key={action} className={'op-menu-item' + (action === 'FAILED' ? ' text-destructive' : '')}
+            disabled={action === 'ESCALATE' && !escalationEnabled} onClick={() => act(action)}>{labels[action]}</Menu.Item>)}
+        </Menu.Popup>
+      </Menu.Positioner></Menu.Portal>
+    </Menu.Root> : <div className="flex flex-wrap gap-2">{actions.filter(action => (!compact || !['DONE', 'FAILED', 'ESCALATE', 'REOPEN'].includes(action)) && (!takeoverOnly || action === 'TAKEOVER')).map(action => <Button key={action} className={pickSize && action === 'PICK' ? 'op-pick' : undefined} size="sm" disabled={busy || Boolean(uncertain) || (action === 'ESCALATE' && !escalationEnabled)} variant={action === 'FAILED' ? 'destructive' : action === 'ESCALATE' || action === 'REJECT_DUPLICATE' ? 'outline' : 'default'} onClick={() => act(action)}>{labels[action]}</Button>)}</div>}
+    {!compact && !quick && actions.includes('ESCALATE') && !escalationEnabled && <p className="text-xs text-muted-foreground">ESKALASI memerlukan backend B2C terbaru. Tindakan belum tersedia pada server ini.</p>}
     {uncertain && <div role="alert" className="space-y-2 text-xs"><p>Hasil {labels[uncertain.action]} belum pasti. Periksa ulang dengan identitas permintaan yang sama agar tindakan tidak digandakan.</p><Button disabled={busy} variant="outline" onClick={() => void submit(uncertain)}>Periksa / ulangi {labels[uncertain.action]}</Button></div>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}

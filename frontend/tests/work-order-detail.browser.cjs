@@ -45,6 +45,7 @@ const orders = ['TIAL', 'LOGIC'].flatMap((area, index) => [0, 1].map(offset => (
         requests.push({ path, ...req.postDataJSON() });
         return json({ success: true, text: req.postDataJSON().text });
       }
+      if (path === '/recap') return json({ data: { waiting: 0 } });
       if (path === '/orders') return json({
         data: url.searchParams.get('tab') === 'process' ? orders.filter(order => order.area === url.searchParams.get('area')) : [],
         hasMore: false
@@ -108,14 +109,11 @@ const orders = ['TIAL', 'LOGIC'].flatMap((area, index) => [0, 1].map(offset => (
       await reply.press('Enter');
       await page.getByText(/Pesan tersimpan dalam antrean Courier/).waitFor();
       assert.equal(requests.at(-1).text, 'Balasan order uji');
-      const notes = page.locator('details[aria-label="Catatan HD"]');
-      assert.ok(await notes.evaluate(node => node.clientHeight < 42));
-      await notes.locator('summary').click();
-      await notes.getByRole('button', { name: 'Edit catatan' }).click();
-      await notes.getByRole('textbox', { name: 'Isi Catatan HD' }).fill('Catatan diubah');
-      await notes.getByRole('button', { name: 'Simpan Catatan' }).click();
-      await notes.getByText('Catatan tersimpan.').waitFor();
-      await notes.locator('summary').click();
+      const notes = page.getByRole('textbox', { name: 'Catatan HD' });
+      const saved = page.waitForResponse(response => response.ok() && response.url().endsWith('/hd-note'));
+      await notes.fill('Catatan diubah');
+      await saved;
+      assert.equal(await notes.inputValue(), 'Catatan diubah');
       await history.evaluate(node => { node.scrollTop = 0; });
       if (desktop) {
         await page.getByRole('button', { name: 'Coba muat riwayat' }).click();

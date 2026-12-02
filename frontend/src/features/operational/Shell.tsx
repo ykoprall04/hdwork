@@ -2,6 +2,8 @@ import WorkHome from '../workflow/WorkHome';
 import {operationsEnabled} from '../workflow/api';
 import {clearDrafts,accountDrafts} from '../workflow/drafts';
 import {useEffect} from 'react';
+import { clearHdNoteDrafts } from '../workflow/HdNote';
+import { WaitingOrders } from '../workflow/WaitingOrders';
 import {cookieMode} from './cookie-http';
 import { Link, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
@@ -29,9 +31,9 @@ export default function Shell() {
   const local = useLocalCheckIn();
   const navigate = useNavigate();
   useEffect(() => { if (user?.id) accountDrafts(String(user.id)); }, [user?.id]);
-  return <OperationalLayout user={user!} local={local} onLogout={async () => {
+  return <WaitingOrders><OperationalLayout user={user!} local={local} onLogout={async () => {
     const result = await logout();
     if (result === false) return;
-    clearDrafts(); local.reset(); navigate('/login', { replace: true });
-  }}><Outlet /></OperationalLayout>;
+    clearDrafts(); clearHdNoteDrafts(); local.reset(); navigate('/login', { replace: true });
+  }}><Outlet /></OperationalLayout></WaitingOrders>;
 }
