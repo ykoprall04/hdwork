@@ -8,6 +8,7 @@ import { visibleActions, labels, type Work } from './model';
 import { readDraft, saveDraft, removeDraft } from './drafts';
 import { readPendingAction, savePendingAction, type ActionPayload } from './pending-action';
 import { useWaitingOrders } from './WaitingOrders';
+import { flushHdNoteDraft } from './HdNote';
 
 function Confirmation({ action, ownerName, note, busy, error, change, confirm, cancel }: { action: string; ownerName: string; note: string; busy: boolean; error: string; change: (value: string) => void; confirm: () => void; cancel: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -46,8 +47,16 @@ export default function Actions({ order, refresh, compact = false, takeoverOnly 
   async function submit(body: ActionPayload) {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError(''); setNotice('');
-    savePendingAction(account, order.id, body);
     try {
+      if (!uncertain && ['DONE', 'FAILED', 'ESCALATE'].includes(body.action)) {
+        try {
+          await flushHdNoteDraft(account, order.id);
+        } catch (cause) {
+          setError('Catatan HD belum tersimpan. ' + (cause instanceof Error ? cause.message : 'Coba lagi.'));
+          return;
+        }
+      }
+      savePendingAction(account, order.id, body);
       await request(`/orders/${order.id}/actions`, body);
       savePendingAction(account, order.id, null); setUncertain(null);
       if (['DONE', 'FAILED'].includes(body.action)) { removeDraft(order.id); setDraft({ done: '', failed: '' }); }

@@ -253,6 +253,24 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   await rowFor(order).getByRole('button',{name:'Aksi pekerjaan '+order.scIn,exact:true}).click();
   return page.getByRole('menu');
  };
+ const holdDraft = async (order, text) => {
+  let release;
+  holdNote = new Promise(resolve => { release = resolve; });
+  const started = page.waitForRequest(r => r.url().endsWith('/hd-note') && r.postDataJSON().text === text);
+  await rowFor(order).getByRole('textbox',{name:'Catatan HD'}).fill(text);
+  await started;
+  return release;
+ };
+ const assertActionWaits = async (button, release) => {
+  const before = mutations.length;
+  try {
+   await button.click();
+   assert.equal(await page.getByRole('dialog').locator('button[type="submit"]').isDisabled(),true);
+   await assert.rejects(page.waitForRequest(r => r.url().endsWith('/actions'), {timeout:250}), {name:'TimeoutError'});
+   assert.equal(mutations.length,before);
+  } finally { release(); }
+ };
+ const releaseEscalationNote = await holdDraft(short,'Catatan sebelum eskalasi');
  let quick = await menuFor(short);
  assert.deepEqual(await quick.getByRole('menuitem').allTextContents(), ['DONE','ESKALASI','GAGAL']);
  await capture('02-proses-cek-menu-aksi');
@@ -261,29 +279,45 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  const escalationButton = confirmDialog.getByRole('button',{name:'Kirim Eskalasi'});
  assert.equal(await escalationButton.isDisabled(),true);
  await confirmDialog.getByLabel('Pesan eskalasi (wajib)').fill('Perlu pemeriksaan lanjutan');
- await escalationButton.click();
+ await assertActionWaits(escalationButton, releaseEscalationNote);
  await rowFor(short).getByText('ESKALASI',{exact:true}).waitFor();
  assert.equal(mutations.at(-1).action,'ESCALATE');
  assert.equal(short.status,'IN_PROGRESS');
+ assert.equal(noteStore.get(short.id),'Catatan sebelum eskalasi');
 
+ const releaseDoneNote = await holdDraft(pickCandidate,'Catatan sebelum DONE');
  quick = await menuFor(pickCandidate);
  await quick.getByRole('menuitem',{name:'DONE',exact:true}).click();
  await confirmDialog.getByLabel('Pesan DONE (opsional)').fill('Pemeriksaan selesai');
  const doneBefore = mutations.length;
- await confirmDialog.getByRole('button',{name:'Konfirmasi DONE'}).dblclick();
+ await assertActionWaits(confirmDialog.getByRole('button',{name:'Konfirmasi DONE'}), releaseDoneNote);
  await rowFor(pickCandidate).waitFor({state:'detached'});
  assert.equal(mutations.length,doneBefore+1);
  assert.equal(mutations.at(-1).confirm,true);
  assert.equal(pickCandidate.status,'DONE');
+ assert.equal(noteStore.get(pickCandidate.id),'Catatan sebelum DONE');
 
+ const failureNote = rowFor(failCandidate).getByRole('textbox',{name:'Catatan HD'});
+ noteFailure=true;
+ await failureNote.fill('Catatan sebelum gagal');
+ await rowFor(failCandidate).getByText('Synthetic note save failed',{exact:false}).waitFor();
  quick = await menuFor(failCandidate);
  await quick.getByRole('menuitem',{name:'GAGAL',exact:true}).click();
  const failureButton = confirmDialog.getByRole('button',{name:'Konfirmasi GAGAL'});
  assert.equal(await failureButton.isDisabled(),true);
  await confirmDialog.getByLabel('Alasan kegagalan (wajib)').fill('Data fixture belum lengkap');
+ const beforeFailure = mutations.length;
  await failureButton.click();
+ await confirmDialog.getByText(/Catatan HD belum tersimpan/).waitFor();
+ assert.equal(mutations.length,beforeFailure);
+ assert.equal(await failureNote.inputValue(),'Catatan sebelum gagal');
+ noteFailure=false;
+ let releaseFailureNote;
+ holdNote=new Promise(resolve=>{releaseFailureNote=resolve;});
+ await assertActionWaits(failureButton, releaseFailureNote);
  await rowFor(failCandidate).waitFor({state:'detached'});
  assert.equal(failCandidate.status,'FAILED');
+ assert.equal(noteStore.get(failCandidate.id),'Catatan sebelum gagal');
 
  await rowFor(short).getByRole('link',{name:short.scIn,exact:true}).click();
  await page.getByRole('heading',{name:'Detail Pekerjaan',exact:true}).waitFor();

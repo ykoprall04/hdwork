@@ -6,8 +6,8 @@ import { ownsActiveOrder, type Work } from './model';
 
 export type HdNoteData = { id: string; text: string; updatedBy: number | null; updatedAt: string | null };
 type NoteDraft = {
-  draft?: string;
-  saving?: symbol;
+  draft?: { text: string; source: HdNoteData };
+  saving?: Promise<void>;
   error?: string;
   saved?: { source: HdNoteData; text: string };
 };
@@ -29,6 +29,43 @@ export function clearHdNoteDrafts() {
   listeners.forEach(listener => listener());
 }
 
+function saveDraft(key: string, id: string) {
+  const current = read(key);
+  if (current.saving || !current.draft) return current.saving;
+  const draft = current.draft;
+  const saved = current.saved;
+  const savedText = saved && draft.source.updatedAt === saved.source.updatedAt && draft.source.text === saved.source.text
+    ? saved.text : draft.source.text;
+  if (draft.text.trim() === savedText && !current.error) {
+    update(key, current.saved ? { saved: current.saved } : {});
+    return;
+  }
+  const saving = Promise.resolve().then(async () => {
+    try {
+      const result = await request<{ text: string }>(`/orders/${id}/hd-note`, { text: draft.text });
+      const latest = read(key);
+      if (latest.saving !== saving) return;
+      const remaining = latest.draft === draft ? undefined : latest.draft;
+      update(key, { saved: { source: draft.source, text: result.text }, ...(remaining ? { draft: remaining } : {}) });
+    } catch (error) {
+      const latest = read(key);
+      if (latest.saving !== saving) return;
+      update(key, { ...latest, saving: undefined, error: error instanceof Error ? error.message : 'Catatan belum tersimpan' });
+    }
+  });
+  update(key, { ...current, saving, error: undefined });
+  return saving;
+}
+
+export async function flushHdNoteDraft(account: string, id: string) {
+  const key = `${account}:${id}`;
+  while (read(key).draft) {
+    await saveDraft(key, id);
+    const { error } = read(key);
+    if (error) throw new Error(error);
+  }
+}
+
 export function HdNoteField({ id, note, editable, readError, refresh, compact = false }: {
   id: string; note?: HdNoteData; editable: boolean; readError: string; refresh: () => void; compact?: boolean;
 }) {
@@ -47,26 +84,11 @@ export function HdNoteField({ id, note, editable, readError, refresh, compact = 
   }, [key, saved, waitingForRefresh]);
 
   async function save() {
-    const current = read(key);
-    if (!canEdit || !note || current.saving || current.draft === undefined) return;
-    const value = current.draft;
-    if (value.trim() === text && !current.error) {
-      update(key, current.saved ? { saved: current.saved } : {});
-      return;
-    }
-    const saving = Symbol();
-    update(key, { ...current, saving, error: undefined });
-    try {
-      const result = await request<{ text: string }>(`/orders/${id}/hd-note`, { text: value });
-      const latest = read(key);
-      if (latest.saving !== saving) return;
-      const remaining = latest.draft === value ? undefined : latest.draft;
-      update(key, { saved: { source: note, text: result.text }, ...(remaining === undefined ? {} : { draft: remaining }) });
-      refresh();
-    } catch (error) {
-      const latest = read(key);
-      if (latest.saving !== saving) return;
-      update(key, { ...latest, saving: undefined, error: error instanceof Error ? error.message : 'Catatan belum tersimpan' });
+    if (!canEdit || read(key).saving) return;
+    const saving = saveDraft(key, id);
+    if (saving) {
+      await saving;
+      if (read(key).saved && !read(key).error) refresh();
     }
   }
 
@@ -80,8 +102,10 @@ export function HdNoteField({ id, note, editable, readError, refresh, compact = 
   return <div className="op-hd-note min-w-0">
     <textarea aria-label="Catatan HD" placeholder="CATATAN HD" rows={compact ? 2 : 3} maxLength={2000}
       className="block w-full resize-y rounded-lg border bg-background p-2 text-base sm:text-xs"
-      readOnly={!canEdit} value={state.draft ?? text}
-      onChange={event => update(key, { ...read(key), draft: event.target.value, error: undefined })}
+      readOnly={!canEdit} value={state.draft?.text ?? text}
+      onChange={event => {
+        if (note) update(key, { ...read(key), draft: { text: event.target.value, source: note }, error: undefined });
+      }}
       onBlur={() => { if (!read(key).error) void save(); }} />
     {state.saving && <p role="status" className="text-[10px] text-muted-foreground">Menyimpan…</p>}
     {!state.saving && state.error && <p role="alert" className="text-xs text-destructive">{state.error}{canEdit &&
