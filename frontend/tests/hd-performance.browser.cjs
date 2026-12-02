@@ -17,7 +17,12 @@ async function run() {
     const commands = ['order', 'config_psb', 'mo', 'req'];
     const names = ['Andi','Arif','Bagus','Budi','Dika','Fajar','Ilham','Rian','Rizky','Wahyu'];
     let version = 0, weights = Object.fromEntries(commands.map(command => [command, { done: 1, failed: 1 }]));
-    let failLoad = false, failSave = false, sync = false;
+    let failLoad = false, failSave = false, sync = false, legacyEnabled = false, mapped = false;
+    const legacyPosts = [];
+    const legacyKeys = ['order', 'mo', 'config_psb'];
+    const legacyCounts = { valid:6, skipped:3, ignoredStatus:1, invalidDate:1, invalidName:1 };
+    const legacySources = legacyKeys.map(command => ({ command, spreadsheet:command === 'order' ? null : 'fixtureLegacyId', tab:command,
+      result:null, lastAttempt:null, lastSuccess:null }));
     const pending = { id: 'fixture', state: 'PENDING', old_count: 8, new_count: 4, created_at: '2026-11-30T03:00:00Z', counts: { read:4,modify:3,disconnect:1,ignored:0,invalidDate:0,processed:4 } };
     await page.addInitScript(() => {
       sessionStorage.setItem('hdwork:operational:checkin:2', 'ONLINE');
@@ -46,6 +51,41 @@ async function run() {
         pending, history: [pending], people: [{ id: 10, name: 'Andi' }], pics: [{ id: 'a', pic: 'Andi Sheets', user_id: null }],
         auto: true, configured: true, firstHour: 9, next: '2026-11-30T08:00:00Z'
       });
+      const legacyBase = '/api/operations/recap/performance-sync/legacy';
+      if (url.pathname === legacyBase) return json({
+        sources:legacySources, aliases:[{ name:'ANDI BOT', userId:mapped ? 10 : null }, { name:'SARI BOT', userId:null }],
+        people:[{ id:10, name:'Andi' }]
+      });
+      if (url.pathname.startsWith(legacyBase + '/')) {
+        assert.equal(user.role, 'SUPER_ADMIN');
+        assert.equal(route.request().headers()['x-csrf-token'], 'a'.repeat(64));
+        const action = url.pathname.split('/').at(-1);
+        const body = route.request().postDataJSON();
+        legacyPosts.push({ action, body });
+        if (action === 'test') return json({ validation:legacyCounts });
+        if (action === 'source') {
+          Object.assign(legacySources.find(source => source.command === body.source), { spreadsheet:body.spreadsheet, tab:body.tab });
+          return json({ success:true });
+        }
+        if (action === 'mapping') {
+          assert.equal(body.name, 'ANDI BOT');
+          mapped = body.userId != null;
+          return json({ success:true });
+        }
+        assert.equal(action, 'sync');
+        const sources = legacySources.filter(source => body.source === 'all' || source.command === body.source);
+        const time = '2026-11-30T03:00:00Z';
+        for (const source of sources) {
+          source.lastAttempt = time;
+          if (source.command === 'mo') {
+            source.result = { status:'FAILED', error:'Google Sheets gagal dibaca.' };
+          } else {
+            source.lastSuccess = time;
+            source.result = { status:'APPLIED', counts:legacyCounts };
+          }
+        }
+        return json({ results:Object.fromEntries(sources.map(source => [source.command, source.result])) });
+      }
       if (url.pathname.startsWith('/api/operations/recap/performance-sync/')) {
         const request = route.request();
         assert.equal(request.method(), 'POST');
@@ -65,6 +105,10 @@ async function run() {
             if (sql.includes('hd2_ps_count')) return [[{ year:2026 }]];
           }, beginTransaction: async () => {}, commit: async () => {}, release() {},
           execute: async (sql, params) => {
+            if (sql.includes('hd2_legacy_perf_count')) {
+              if (sql.includes('DISTINCT YEAR')) return [mapped ? [{ year:2024 }] : []];
+              return [mapped ? legacyKeys.filter(command => params.includes(command)).map(command => ({ id:10,command,count:6 })) : []];
+            }
             if (sql.includes('hd2_ps_count')) return [[{ id:10,order_type:'MODIFY',order_status:'COMPWORK',count:2 }, { id:10,order_type:'DISCONNECT',order_status:'CANCLWORK',count:1 }]];
             if (sql.includes('hd2_performance_weights')) return [commands.map(command => ({
               command, done_weight: weights[command].done, failed_weight: weights[command].failed, version
@@ -79,6 +123,7 @@ async function run() {
           }
         };
         if (sync) process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED = 'true';
+        if (legacyEnabled) process.env.HDWORK2_LEGACY_PERFORMANCE_ENABLED = 'true';
         return json(await performance({ getConnection: async () => connection }, query, user));
       }
       return json({}, 404);
@@ -225,14 +270,50 @@ async function run() {
 
     await module.selectOption('ALL');
     await ready();
+    legacyEnabled = true;
+    await tab.getByRole('button', { name:'Muat ulang performansi' }).click();
+    const legacySection = tab.getByRole('region', { name:'Sumber bot lama', exact:true });
+    await legacySection.getByRole('button', { name:'Pengaturan Bot Lama' }).click();
+    const orderSource = legacySection.getByRole('form', { name:'Sumber /order' });
+    await orderSource.getByLabel('Spreadsheet ID atau URL').fill('fixtureLegacyId');
+    await orderSource.getByLabel('Nama tab Sheet').fill('Order Fixture');
+    await orderSource.getByRole('button', { name:'Tes Koneksi' }).click();
+    await orderSource.getByText(/Tes koneksi berhasil/).waitFor();
+    await orderSource.getByRole('button', { name:'Simpan konfigurasi' }).click();
+    await orderSource.getByText('Terkonfigurasi', { exact:true }).waitFor();
+    await orderSource.getByRole('button', { name:'Sinkronisasi Manual' }).click();
+    await orderSource.getByText('Hasil Berhasil').waitFor();
+    await legacySection.getByRole('button', { name:'Sinkronisasi Semua' }).click();
+    await legacySection.getByRole('form', { name:'Sumber /mo', exact:true }).getByRole('alert').waitFor();
+    const mapping = legacySection.getByRole('region', { name:'Pemetaan nama HD bot lama' });
+    await mapping.getByLabel('Nama bot lama').selectOption('ANDI BOT');
+    await mapping.getByLabel('Akun HD').selectOption('10');
+    await mapping.getByRole('button', { name:'Simpan Pemetaan' }).click();
+    await mapping.getByRole('button', { name:'Hapus pemetaan' }).waitFor();
+    await ready();
+    await tab.getByLabel('Tahun').getByRole('option', { name:'2024' }).waitFor({ state:'attached' });
+    assert.deepEqual(legacyPosts, [
+      { action:'test', body:{ source:'order', spreadsheet:'fixtureLegacyId', tab:'Order Fixture' } },
+      { action:'source', body:{ source:'order', spreadsheet:'fixtureLegacyId', tab:'Order Fixture' } },
+      { action:'sync', body:{ source:'order' } },
+      { action:'sync', body:{ source:'all' } },
+      { action:'mapping', body:{ name:'ANDI BOT', userId:'10' } }
+    ]);
+    assert.equal(syncPosts.length, 3);
+    const captureSettings = name => process.env.HD_PERFORMANCE_CAPTURE_DIR && legacySection.screenshot({
+      path: process.env.HD_PERFORMANCE_CAPTURE_DIR + '/' + name + '.png', animations:'disabled'
+    });
+    await captureSettings('sumber-bot-lama-terang');
     await tab.locator('.pa-heading').evaluate(node => node.scrollIntoView({block:'start'}));
     await capture('dashboard-light');
     await tab.getByRole('list', { name:'Peringkat Performansi HD' }).getByRole('button', { name:/Andi/ }).click();
     await dialog.getByRole('row').filter({hasText:'/config_psb'}).waitFor();
     assert.equal(await dialog.getByRole('row').count(),7);
+    assert.equal(await dialog.getByText('6 dari bot lama').count(),3);
     await capture('popup-light');
     await dialog.getByRole('button', {name:'Tutup detail'}).click();
     await page.getByRole('button', { name:'Gunakan mode malam' }).click();
+    await captureSettings('sumber-bot-lama-gelap');
     await tab.locator('.pa-heading').evaluate(node => node.scrollIntoView({block:'start'}));
     await capture('dashboard-dark');
     await bars.getByRole('button', { name:/^Andi,/ }).click();
@@ -243,6 +324,8 @@ async function run() {
     assert.ok(await dialog.evaluate(node => node.getBoundingClientRect().width < innerWidth));
     await capture('popup-mobile');
     await dialog.getByRole('button', {name:'Tutup detail'}).click();
+    assert.ok(await legacySection.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await captureSettings('sumber-bot-lama-mobile');
     await tab.locator('.pa-heading').evaluate(node => node.scrollIntoView({block:'start'}));
     await capture('dashboard-mobile');
     user.role = 'ADMIN';
@@ -255,6 +338,7 @@ async function run() {
     await tab.getByText(/Data aktif 8 baris, kandidat 4 baris/).waitFor();
     assert.equal(await tab.getByRole('button', { name:'Setujui', exact:true }).count(),0);
     assert.equal(await tab.getByRole('heading', { name:'Sumber Google Sheets' }).count(),0);
+    assert.equal(await tab.getByRole('button', { name:'Pengaturan Bot Lama' }).count(),0);
     assert.deepEqual(errors, []);
     console.log('PASS: Performansi HD desktop/mobile, filters, stacked chart, empty and detail states, save/refresh, Admin/Super Admin writes and hidden settings for HD.');
   } finally {

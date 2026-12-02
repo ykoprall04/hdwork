@@ -5,6 +5,7 @@ const { admin } = require('../system/policy');
 const { readTx } = require('./read');
 const { digest } = require('../access/service');
 const { run } = require('./transaction-gate');
+const legacy = require('../performance-sync/legacy');
 
 const commands = ['order', 'config_psb', 'mo', 'req'];
 const offset = 7 * 3600000;
@@ -47,6 +48,7 @@ async function performance(pool, query, user) {
   viewer(user);
   const modoroso = query.area === 'MODOROSO';
   const enabled = process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED === 'true';
+  const legacyEnabled = legacy.enabled();
   const permitted = enabled && user.modules.includes('MODOROSO');
   if (modoroso && !permitted) throw fail(403);
   const { area, start, end, commands: selected } = chartSelection(modoroso ? { ...query, area: 'ALL' } : query);
@@ -67,6 +69,9 @@ async function performance(pool, query, user) {
       for (const row of weights) externalWeights[row.order_type] = { done: Number(row.completed), failed: Number(row.cancelled) };
     }
     const sheet = external ? await require('../performance-sync/store').countsFor(connection, calendarDate(start), calendarDate(end)) : { rows: [], years: [] };
+    const historical = legacyEnabled && !modoroso
+      ? await legacy.countsFor(connection, selected, allowed, yearModules, calendarDate(start), calendarDate(end))
+      : { rows: [], years: [] };
     const [people] = await connection.execute(`SELECT u.id,u.name FROM users u WHERE ${activeHd} ORDER BY u.name,u.id`);
     const [rows] = allowed.length ? await connection.execute(
       `SELECT o.final_user_id AS id,o.command,o.status,COUNT(*) AS count
@@ -96,6 +101,12 @@ async function performance(pool, query, user) {
       const person = byId.get(String(row.id));
       if (person?.commands[row.order_type]) person.commands[row.order_type][row.order_status === 'COMPWORK' ? 'done' : 'failed'] = Number(row.count);
     }
+    for (const row of historical.rows) {
+      const stats = byId.get(String(row.id))?.commands[row.command];
+      if (!stats) continue;
+      stats.legacyDone = Number(row.count);
+      stats.done += stats.legacyDone;
+    }
     for (const person of byId.values()) {
       let personCents = 0;
       for (const command of activeCommands) {
@@ -114,8 +125,9 @@ async function performance(pool, query, user) {
     const active = people.length;
     return {
       ...(manage ? config : {}), ...(enabled ? { syncEnabled: true, modoroso: permitted } : {}), ...(enabled && manage ? { externalWeights } : {}),
+      ...(legacyEnabled ? { legacyEnabled: true } : {}),
       people: [...byId.values()], commands: activeCommands.filter(command => externalWeights[command] || (selected.includes(command) && (!enabled || area !== 'ALL' || allowed.includes(({ order: 'TIAL', req: 'REQ', mo: 'LOGIC_MO', config_psb: 'LOGIC_PSB' })[command])))),
-      years: [...new Set([...yearRows, ...sheet.years].map(row => Number(row.year)))].sort((a,b) => b - a), from: calendarDate(start), to: calendarDate(end - day),
+      years: [...new Set([...yearRows, ...sheet.years, ...historical.years].map(row => Number(row.year)))].sort((a,b) => b - a), from: calendarDate(start), to: calendarDate(end - day),
       totals: { done, failed, points: totalCents / 100, active, average: active ? totalCents / 100 / active : 0 }
     };
   });

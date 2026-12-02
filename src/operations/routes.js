@@ -57,6 +57,19 @@ router.post('/recap/performance-sync/:action',wrap(async(req,res)=>{
  if(process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED!=='true')throw fail(404);
  res.json(await require('../performance-sync/admin').change(writePool(),req.user,req.sessionToken,req.params.action,req.body));
 }));
+const legacySync=require('../performance-sync/legacy');
+router.get('/recap/performance-sync/legacy',wrap(async(req,res)=>{
+ if(!legacySync.enabled())throw fail(404);
+ require('../system/policy').admin(req.user,true);
+ res.set('Cache-Control','private, no-store');
+ res.json(await require('./read').readTx(pool(),connection=>legacySync.monitoring(connection,req.user)));
+}));
+router.post('/recap/performance-sync/legacy/:action',wrap(async(req,res)=>{
+ h.csrf(req,req.sessionToken);
+ if(!legacySync.enabled())throw fail(404);
+ require('../system/policy').admin(req.user,true);
+ res.json(await legacySync.change(writePool(),req.user,req.sessionToken,req.params.action,req.body));
+}));
 router.get('/recap/performance',wrap(async(req,res)=>res.json(
  await require('./hd-performance').performance(pool(),req.query,req.user)
 )));

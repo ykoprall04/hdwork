@@ -7,6 +7,7 @@ const path = require('node:path');
 const mysql = require('mysql2/promise');
 const { digest } = require('../src/access/service');
 const { performance, saveWeights } = require('../src/operations/hd-performance');
+const legacy = require('../src/performance-sync/legacy');
 const { policies, reviewOperationalGrants } = require('../src/config/operational-grants');
 
 test('performance grants remain optional, exact, and Web-only', () => {
@@ -19,11 +20,17 @@ test('performance grants remain optional, exact, and Web-only', () => {
   assert.equal(reviewOperationalGrants([...grants('write'), extra('SELECT,UPDATE (done_weight, failed_weight, version)')], 'write').ok, true);
   assert.equal(reviewOperationalGrants([...grants('write'), extra('UPDATE')], 'write').ok, false);
   assert.equal(reviewOperationalGrants([...grants('courier'), extra('SELECT')], 'courier').ok, false);
+  const legacyGrant = (table, privileges) => ({ grant: `GRANT ${privileges} ON hdwork2.hd2_legacy_perf_${table} TO 'fixture'@'localhost'` });
+  assert.equal(reviewOperationalGrants([...grants('read'), legacyGrant('count','SELECT')], 'read').ok, true);
+  assert.equal(reviewOperationalGrants([...grants('write'), legacyGrant('mapping','SELECT,INSERT,DELETE,UPDATE (user_id)')], 'write').ok, true);
+  assert.equal(reviewOperationalGrants([...grants('write'), legacyGrant('source','UPDATE')], 'write').ok, false);
+  assert.equal(reviewOperationalGrants([...grants('read'), legacyGrant('count','DELETE')], 'read').ok, false);
+  assert.equal(reviewOperationalGrants([...grants('courier'), legacyGrant('count','SELECT')], 'courier').ok, false);
 });
 
 test('MySQL 8.4: verified final actor, WIB boundaries, weighted totals and atomic audit', {
   skip: process.env.HD_PERFORMANCE_DISPOSABLE_DOCKER !== 'true', timeout: 120000
-}, async () => {
+}, async t => {
   // This test creates its own container and port. It accepts no DB URL or credentials.
   const container = 'hdwork-performance-' + randomUUID();
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
@@ -137,6 +144,121 @@ test('MySQL 8.4: verified final actor, WIB boundaries, weighted totals and atomi
     assert.equal(audit[2],'1');
     sql(migration);
     assert.equal((await performance(reader,query,hd)).totals.points,3.25);
+    await t.test('legacy snapshot replacement, shared mapping, failure rollback and combined performance', async () => {
+      sql(manual('025_hdwork2_legacy_performance.sql'));
+      sql(manual('hdwork2-legacy-performance-grants.review.sql')
+        .replaceAll("'hdwork_ops_read'@'localhost'", "'perf_reader'@'%'")
+        .replaceAll("'hdwork_ops_write'@'localhost'", "'perf_writer'@'%'"));
+      const token = 'fixture-token';
+      const keys = { order:'ACTCOMP', mo:'DONE', config_psb:'SELESAI' };
+      const counts = { order:0, mo:0, config_psb:0 };
+      const readSheets = async () => async ({ tab }, limit, { ranges, scanner }) => {
+        const command = tab.toLowerCase();
+        counts[command]++;
+        const rows = [
+          ['22/11/2026 23:30', keys[command], '  Ami   Lama  '],
+          ['2026-11-22', keys[command], 'Belum Dipetakan'],
+          ['22/11/2026', 'PENDING', 'Ami Lama']
+        ];
+        if (command === 'order') rows.push(
+          ['2026-11-21T17:00:00Z', keys.order, 'ami lama'],
+          ['01/01/2024', keys.order, 'AMI LAMA'],
+          ['2026-11-22T17:00:00Z', keys.order, 'AMI LAMA']
+        );
+        return scanner(async start => ranges.map(([, header], index) => start === 1 ? [[header]] : rows.map(row => [row[index]])),
+          Math.min(limit, rows.length + 1));
+      };
+      const mutate = (action, body, open = readSheets) => legacy.change(writer, admin, token, action, body, open);
+      process.env.HDWORK2_LEGACY_PERFORMANCE_ENABLED = 'true';
+      try {
+        for (const source of Object.keys(keys)) {
+          await mutate('source', { source, spreadsheet:'legacyFixtureID', tab:source.toUpperCase() });
+        }
+        await assert.rejects(legacy.change(writer, admin, 'wrong-token', 'sync', { source:'order' }, assert.fail), { statusCode:401 });
+        assert.deepEqual((await mutate('sync', { source:'all' })).results,
+          { order:{ status:'APPLIED' }, mo:{ status:'APPLIED' }, config_psb:{ status:'APPLIED' } });
+        const before = await legacy.monitoring(reader, admin);
+        assert.deepEqual(before.aliases.map(alias => [alias.name,alias.userId]), [['AMI LAMA',null], ['BELUM DIPETAKAN',null]]);
+        assert.ok(before.sources.every(source => source.lastSuccess && source.result.counts.skipped === 1));
+        assert.equal((await performance(reader,query,hd)).totals.points,3.25);
+        await assert.rejects(mutate('mapping', { name:'Ami Lama', userId:5 }), { statusCode:400 });
+        await mutate('mapping', { name:' ami  lama ', userId:1 });
+        const combined = await performance(reader,query,hd);
+        assert.equal(combined.totals.done,5);
+        assert.equal(combined.totals.points,10.25);
+        assert.deepEqual(combined.years,[2026,2025,2024]);
+        assert.deepEqual(combined.people[0].commands.order,{ done:3, failed:0, points:7.5, legacyDone:2 });
+        assert.equal((await performance(reader,{...query,area:'LOGIC'},hd)).totals.done,2);
+        assert.equal((await performance(reader,query,{...hd,modules:['TIAL']})).totals.done,3);
+        assert.equal((await performance(reader,{...query,date:'2026-11-23'},hd)).people[0].commands.order.legacyDone,1);
+        assert.equal((await performance(reader,{...query,period:'weekly'},hd)).people[0].commands.order.legacyDone,2);
+        assert.equal((await performance(reader,{...query,period:'monthly'},hd)).people[0].commands.order.legacyDone,3);
+
+        await mutate('sync', { source:'all' });
+        assert.deepEqual((await performance(reader,query,hd)).totals,combined.totals);
+        let signalReady, release;
+        const ready = new Promise(resolve => { signalReady = resolve; });
+        const held = new Promise(resolve => { release = resolve; });
+        const running = mutate('sync', { source:'order' }, async () => {
+          signalReady();
+          await held;
+          return readSheets();
+        });
+        await ready;
+        try { await assert.rejects(mutate('sync', { source:'order' }, assert.fail), { statusCode:409 }); }
+        finally { release(); await running; }
+        const locker = await makePool('perf_writer','fixture-write').getConnection();
+        try {
+          await locker.execute("SELECT GET_LOCK('hdwork2.performance-legacy.order',0)");
+          await assert.rejects(mutate('sync', { source:'order' }, assert.fail), { statusCode:409 });
+        } finally {
+          await locker.execute("SELECT RELEASE_LOCK('hdwork2.performance-legacy.order')");
+          locker.release();
+        }
+
+        const previous = (await legacy.monitoring(reader, admin)).sources.find(source => source.command === 'order');
+        const readFailure = await mutate('sync', { source:'order' }, async () => { throw Error('private fixture detail'); });
+        assert.equal(readFailure.results.order.status,'FAILED');
+        assert.doesNotMatch(readFailure.results.order.error,/private fixture detail/);
+        sql("CREATE TRIGGER fixture_count_error BEFORE INSERT ON hd2_legacy_perf_count FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture insert failure'");
+        const writeFailure = await mutate('sync', { source:'order' });
+        sql('DROP TRIGGER fixture_count_error');
+        assert.equal(writeFailure.results.order.status,'FAILED');
+        assert.deepEqual((await performance(reader,query,hd)).totals,combined.totals);
+        const after = (await legacy.monitoring(reader, admin)).sources.find(source => source.command === 'order');
+        assert.equal(after.lastSuccess,previous.lastSuccess);
+        assert.equal(after.result.counts.valid,5);
+        assert.deepEqual(counts,{ order:4, mo:2, config_psb:2 });
+
+        await saveWeights(writer,admin,token,{ version:saved.version, weights:{ ...saved.weights, order:{ done:4, failed:5 } } });
+        assert.equal((await performance(reader,query,hd)).totals.points,14.75);
+        await mutate('mapping',{ name:'AMI LAMA', userId:null });
+        assert.equal((await performance(reader,query,hd)).totals.points,4.75);
+        await mutate('mapping',{ name:'AMI LAMA', userId:1 });
+
+        sql(manual('023_hdwork2_performance_sync.sql'));
+        sql(`GRANT SELECT ON hdwork2.hd2_ps_config TO 'perf_reader'@'%';
+             GRANT SELECT ON hdwork2.hd2_ps_count TO 'perf_reader'@'%';
+             GRANT SELECT ON hdwork2.hd2_ps_pic TO 'perf_reader'@'%';
+             GRANT SELECT ON hdwork2.hd2_ps_weight TO 'perf_reader'@'%';
+             UPDATE hd2_ps_config SET active_id='modoroso-fixture' WHERE id=1;
+             INSERT INTO hd2_ps_pic VALUES(SHA2('Ami Lama',256),'Ami Lama',1);
+             INSERT INTO hd2_ps_count VALUES('modoroso-fixture',1,'2026-11-22','Ami Lama','','','MODIFY','COMPWORK',3);`);
+        process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED = 'true';
+        const granted = { ...hd, modules:[...hd.modules,'MODOROSO'] };
+        assert.equal((await performance(reader,query,granted)).totals.points,17.75);
+        const modoroso = await performance(reader,{...query,area:'MODOROSO'},granted);
+        assert.equal(modoroso.totals.points,3);
+        assert.deepEqual(modoroso.commands,['MODIFY','DISCONNECT']);
+        assert.equal((await performance(reader,query,hd)).totals.points,14.75);
+        assert.equal(sql("SELECT COUNT(*) FROM hd2_audit WHERE action='LEGACY_PERFORMANCE_SYNC_APPLIED' AND order_id IS NOT NULL"),'0');
+        const current = await performance(reader,query,admin);
+        await saveWeights(writer,admin,token,{ version:current.version, weights:saved.weights });
+      } finally {
+        delete process.env.HDWORK2_LEGACY_PERFORMANCE_ENABLED;
+        delete process.env.HDWORK2_PERFORMANCE_SYNC_ENABLED;
+      }
+    });
     sql(`UPDATE hd2_orders SET status='IN_PROGRESS',final_user_id=NULL,finished_at=NULL WHERE id='${reopenedId}';`);
     assert.equal((await performance(reader,query,hd)).totals.done,0);
     sql(`UPDATE hd2_orders SET status='DONE',final_user_id=2,finished_at='2026-11-22 17:10:00' WHERE id='${reopenedId}';

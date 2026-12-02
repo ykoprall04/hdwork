@@ -46,12 +46,34 @@ test('SSE filters modules, reconnect reset, stops revoked users and cleans subsc
  rows=[{id:2,module:'TIAL',kind:'change'}];await live.tick();assert.ok(res.frames.some(f=>f.includes('"modules":["TIAL"]')));revoked=true;await live.tick();assert.equal(res.ended,true);live.close();
 });
 test('all HTTP mutation routes require CSRF before reaching storage',async()=>{
- const fs=require('node:fs'),vm=require('node:vm');const router={stack:[],use(...args){this.stack.push(['use',...args]);}};for(const method of ['get','post'])router[method]=(...args)=>router.stack.push([method,...args]);
- let checks=0;const module={exports:{}};
- vm.runInNewContext(fs.readFileSync('src/operations/routes.js','utf8'),{module,process:{env:{HDWORK2_OPERATIONS_ENABLED:'true',HDWORK2_AUTH_V2:'true',DB_NAME:'hdwork2'}},require:n=>n==='express'?{Router:()=>router}:n==='../access/http'?{auth(){},csrf(){checks++;throw Object.assign(Error(),{statusCode:403});}}:n==='./policy'?require('../src/operations/policy'):n==='../middlewares/api-rate-limit'?{createRateLimit:()=>()=>{}}:n==='../vlan/routes'?{formatHandler:()=>()=>{}}:(()=>{throw Error('Storage must not be reached');})()});
- for(const entry of router.stack.filter(r=>r[0]==='post')){let status;await entry[2]({user:{role:'HD'},params:{id:'x'},body:{},sessionToken:'synthetic'},{headersSent:false,status(code){status=code;return this;},json(){}});assert.equal(status,403);}
- assert.deepEqual(router.stack.filter(r=>r[0]==='post').map(r=>r[1]),['/orders/:id/hd-note','/orders','/orders/:id/actions','/recap/chart/export','/recap/performance-sync/:action','/recap/performance/weights','/exports','/exports/:id/cancel']);
- assert.equal(checks,8);
+ const fs=require('node:fs'),vm=require('node:vm');
+ const router={stack:[],use(...args){this.stack.push(['use',...args]);}};
+ for(const method of ['get','post']) router[method]=(...args)=>router.stack.push([method,...args]);
+ let checks=0;
+ const modules={
+  express:{Router:()=>router},
+  '../access/http':{auth(){},csrf(){checks++;throw Object.assign(Error(),{statusCode:403});}},
+  './policy':require('../src/operations/policy'),
+  '../system/policy':require('../src/system/policy'),
+  '../middlewares/api-rate-limit':{createRateLimit:()=>()=>{}},
+  '../vlan/routes':{formatHandler:()=>()=>{}},
+  '../courier/management':{createManagement:()=>({})},
+  '../performance-sync/legacy':{enabled:()=>true}
+ };
+ vm.runInNewContext(fs.readFileSync('src/operations/routes.js','utf8'),{
+  module:{exports:{}},
+  process:{env:{HDWORK2_OPERATIONS_ENABLED:'true',HDWORK2_AUTH_V2:'true',HDWORK2_COURIER_MANAGEMENT_ENABLED:'true',DB_NAME:'hdwork2'}},
+  require(name){if(Object.hasOwn(modules,name))return modules[name];throw Error('Storage must not be reached');}
+ });
+ const mutations=router.stack.filter(route=>route[0]==='post');
+ assert.ok(mutations.some(([,path])=>path==='/recap/performance-sync/legacy/:action'));
+ for(const [,path,handler] of mutations){
+  let status;
+  await handler({user:{role:'SUPER_ADMIN'},params:{id:'x'},body:{},sessionToken:'synthetic'},
+    {headersSent:false,status(code){status=code;return this;},json(){}});
+  assert.equal(status,403,path);
+ }
+ assert.equal(checks,mutations.length);
 });
 test('export ticket is single-session bound and unauthorized identities cannot inspect/cancel it',()=>{
  const {createExporter}=require('../src/operations/export');const exporter=createExporter({pool:{},authenticate(){}});const u={id:1,role:'HD',modules:['TIAL']};const job=exporter.ticket({},u,'session-one');

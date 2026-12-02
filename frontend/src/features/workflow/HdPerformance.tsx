@@ -6,16 +6,17 @@ import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { request } from './api';
 import PerformanceSyncSettings, { type ExternalWeights } from './PerformanceSyncSettings';
+import LegacyPerformanceSettings from './LegacyPerformanceSettings';
 
 const commands = ['order', 'config_psb', 'mo', 'req'] as const;
 type Command = typeof commands[number] | 'MODIFY' | 'DISCONNECT';
 const label = (command: Command) => command === 'MODIFY' ? 'MO' : command === 'DISCONNECT' ? 'DO' : '/' + command;
-type Counts = { done: number; failed: number; points: number };
+type Counts = { done: number; failed: number; points: number; legacyDone?: number };
 type Person = Counts & { id: string; name: string; commands: Record<Command, Counts> };
 type Weights = Record<typeof commands[number], Pick<Counts, 'done' | 'failed'>>;
 type Draft = Record<typeof commands[number], { done: string; failed: string }>;
 type Data = {
-  people: Person[]; commands: Command[]; weights?: Weights; version?: string; years: number[]; syncEnabled?: boolean; modoroso?: boolean; externalWeights?: ExternalWeights;
+  people: Person[]; commands: Command[]; weights?: Weights; version?: string; years: number[]; syncEnabled?: boolean; legacyEnabled?: boolean; modoroso?: boolean; externalWeights?: ExternalWeights;
   from: string; to: string; totals: Counts & { active: number; average: number };
 };
 type Period = 'daily' | 'weekly' | 'monthly';
@@ -141,9 +142,12 @@ export default function HdPerformance() {
     {data && <>
       {canManageWeights && data.weights && data.version && <WeightCard key={data.version} weights={data.weights} version={data.version} onSaved={update} />}
     </>}
-    {canManageWeights && result?.data?.syncEnabled && result.data.externalWeights && <PerformanceSyncSettings weights={result.data.externalWeights} superAdmin={user?.role === 'SUPER_ADMIN'} onChanged={update} />}
+    {canManageWeights && (result?.data?.syncEnabled || result?.data?.legacyEnabled) && <section className="space-y-3" aria-label="Sumber data performansi">
+      {result.data.syncEnabled && result.data.externalWeights && <PerformanceSyncSettings weights={result.data.externalWeights} superAdmin={user?.role === 'SUPER_ADMIN'} onChanged={update} />}
+      {result.data.legacyEnabled && user?.role === 'SUPER_ADMIN' && <LegacyPerformanceSettings onChanged={update} />}
+    </section>}
     <p className="text-xs leading-relaxed text-muted-foreground">
-      Periode memakai WIB dan waktu penyelesaian terakhir untuk order bot. {data?.syncEnabled && 'MO dan DO memakai TANGGAL ORDER dari Google Sheets.'} Hanya penyelesaian Web dengan audit dan pelaku yang dapat diverifikasi yang dihitung. Order yang dibuka kembali masuk hitungan setelah diselesaikan kembali. Bobot aktif berlaku untuk semua periode.
+      Periode memakai WIB dan waktu penyelesaian terakhir untuk pekerjaan Web. {data?.syncEnabled && 'MO dan DO memakai TANGGAL ORDER dari MODOROSO.'} {data?.legacyEnabled && 'Bot lama memakai tanggal dari snapshot Google Sheets dan nama yang sudah dipetakan.'} Penyelesaian Web dihitung dari audit yang cocok dengan pelaku. Order yang dibuka kembali masuk hitungan setelah diselesaikan kembali. Bobot aktif berlaku untuk semua periode.
     </p>
   </section>;
 }
@@ -341,7 +345,9 @@ function PersonDialog({ person, data, area, onClose }: { person: Person; data: D
                 const stats = person.commands[command];
                 const isSheet = command === 'MODIFY' || command === 'DISCONNECT';
                 return <tr key={command}><th scope="row"><i style={{ background: colors[command] }} />{label(command)}</th>
-                  <td title={isSheet ? 'COMPWORK' : 'DONE'}>{number.format(stats.done)}</td><td title={isSheet ? 'CANCLWORK' : 'GAGAL'}>{number.format(stats.failed)}</td>
+                  <td title={isSheet ? 'COMPWORK' : 'DONE'}>{number.format(stats.done)}
+                    {!!stats.legacyDone && <span className="block text-xs text-muted-foreground">{number.format(stats.legacyDone)} dari bot lama</span>}
+                  </td><td title={isSheet ? 'CANCLWORK' : 'GAGAL'}>{number.format(stats.failed)}</td>
                   <td><strong>{number.format(stats.points)}</strong></td><td>{percent.format(ratio(stats.points))}</td></tr>;
               })}</tbody></table></div>
           </div>

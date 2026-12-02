@@ -21,14 +21,18 @@ policies.courierManagementWrite={...policies.chatWriteFifo,
  hd2_courier_outbox:['SELECT','INSERT','UPDATE (administrative_closure, attempts, due_ms, fifo_release, id, lease_token, lease_until_ms, state)']
 };
 const performanceSyncRead = {
- hd2_ps_config:['SELECT'],hd2_ps_run:['SELECT'],hd2_ps_count:['SELECT'],hd2_ps_pic:['SELECT'],hd2_ps_weight:['SELECT']
+ hd2_ps_config:['SELECT'],hd2_ps_run:['SELECT'],hd2_ps_count:['SELECT'],hd2_ps_pic:['SELECT'],hd2_ps_weight:['SELECT'],
+ hd2_legacy_perf_source:['SELECT'],hd2_legacy_perf_count:['SELECT'],hd2_legacy_perf_mapping:['SELECT']
 };
 const performanceSyncWrite = {
  ...performanceSyncRead,
  hd2_ps_config:['SELECT','UPDATE (active_id, auto_sync, first_hour, last_slot, pending_id, sheet_id, tab_name, version)'],
  hd2_ps_run:['SELECT','INSERT','UPDATE (finished_at, state)'],
  hd2_ps_pic:['SELECT','INSERT','UPDATE (user_id)'],
- hd2_ps_weight:['SELECT','UPDATE (cancelled, completed)']
+ hd2_ps_weight:['SELECT','UPDATE (cancelled, completed)'],
+ hd2_legacy_perf_source:['SELECT','UPDATE (last_attempt_at, last_success_at, result, sheet_id, tab_name)'],
+ hd2_legacy_perf_count:['SELECT','INSERT','DELETE'],
+ hd2_legacy_perf_mapping:['SELECT','INSERT','DELETE','UPDATE (user_id)']
 };
 function privileges(text){
  const parts=text.match(/[A-Z_ ]+(?:\s*\([^)]*\))?(?=,|$)/gi)||[];

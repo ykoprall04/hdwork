@@ -38,7 +38,7 @@ async function connect(file = process.env.HDWORK2_PERFORMANCE_GOOGLE_KEY_FILE) {
     grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: assertion + '.' + signature
   }) });
   if (!token) throw Error('Autentikasi Google Sheets gagal.');
-  return async ({ sheetId, tab }, maxRows = Infinity) => {
+  return async ({ sheetId, tab }, maxRows = Infinity, { ranges = columns, scanner = scan } = {}) => {
     const base = 'https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(sheetId);
     const headers = { Authorization: 'Bearer ' + token };
     const metadata = await json(base + '?fields=sheets(properties(title,gridProperties(rowCount)))', { headers });
@@ -46,11 +46,11 @@ async function connect(file = process.env.HDWORK2_PERFORMANCE_GOOGLE_KEY_FILE) {
     if (!sheet) throw Error('Tab Google Sheets tidak ditemukan.');
     const read = async (start, end) => {
       const query = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'SERIAL_NUMBER' });
-      for (const [column] of columns) query.append('ranges', "'" + tab.replaceAll("'", "''") + "'!" + column + start + ':' + column + end);
+      for (const [column] of ranges) query.append('ranges', "'" + tab.replaceAll("'", "''") + "'!" + column + start + ':' + column + end);
       const result = await json(base + '/values:batchGet?' + query, { headers });
       return result.valueRanges.map(range => range.values || []);
     };
-    return scan(read, Math.min(maxRows, sheet.properties.gridProperties.rowCount));
+    return scanner(read, Math.min(maxRows, sheet.properties.gridProperties.rowCount));
   };
 }
 async function scan(read, lastRow) {
