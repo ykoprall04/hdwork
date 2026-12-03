@@ -9,13 +9,15 @@ type Metrics = {found:number; missing:number; totalWO:number; requests:number; p
 type Status = {
   settings:Settings; state:string; runner:string; scopeOrders:number; uniqueKeys:number;
   metrics:Metrics|null; completedAt:number|null; failedAt:number|null; failure:string|null;
+  skippedAt:number|null;
   nextAt:number|null; canControl:boolean; canSync:boolean; canResume:boolean;
 };
 
 const statusLabels:Record<string,string> = {
   DISABLED:'NONAKTIF', OUTSIDE_HOURS:'DI LUAR JAM OPERASIONAL', WAITING_RUNNER:'MENUNGGU RUNNER',
   LOGIN_REQUIRED:'PERLU LOGIN ULANG', CONNECTED:'TERHUBUNG', SYNCING:'SINKRONISASI', FAILED:'GAGAL',
-  ACCESS_DENIED:'AKSES DITOLAK · SINKRONISASI DIJEDA'
+  ACCESS_DENIED:'AKSES DITOLAK · SINKRONISASI DIJEDA',
+  NO_VALID_IDENTIFIERS:'DILEWATI · TIDAK ADA IDENTIFIER VALID'
 };
 const runnerLabels:Record<string,string> = {
   OFFLINE:'Offline', CLOSED:'Browser ditutup', STARTING:'Browser sedang disiapkan',
@@ -80,9 +82,9 @@ function SettingsPanel() {
     ['Order dalam cakupan',status.scopeOrders], ['Identifier unik',status.uniqueKeys],
     ['Identifier ditemukan',metrics?.found], ['Identifier tidak ditemukan',metrics?.missing],
     ['WO',metrics?.totalWO], ['Durasi terakhir',metrics ? (metrics.durationMs/1000).toLocaleString('id-ID') + ' detik' : null],
-    ['Request terakhir',metrics?.requests], ['Halaman terakhir',metrics?.pages],
-    ['Sinkronisasi terakhir',date(status.completedAt)], ['Perkiraan sinkronisasi berikutnya',date(status.nextAt)],
-    ['Kegagalan terakhir',status.failure ? `${status.failure} · ${date(status.failedAt)}` : null]
+    ['Request pada sinkronisasi berhasil terakhir',metrics?.requests], ['Halaman terakhir',metrics?.pages],
+    ['Sinkronisasi berhasil terakhir',date(status.completedAt)], ['Perkiraan sinkronisasi berikutnya',date(status.nextAt)],
+    ['Kegagalan terakhir',status.failure && status.failure!=='NO_VALID_IDENTIFIERS' ? `${status.failure} · ${date(status.failedAt)}` : null]
   ];
 
   return <div className="space-y-4">
@@ -102,6 +104,7 @@ function SettingsPanel() {
       </form>
     </Section>}
     <Section title="Status koneksi" description={status ? statusLabels[status.state] ?? status.state : 'Memuat status…'}>
+      {status?.skippedAt && <p className="mb-3 text-sm">Siklus {date(status.skippedAt)} dilewati. Tidak ada identifier valid dan 0 request dikirim ke BIMA.</p>}
       {facts && <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">{facts.map(([label,value])=><div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words font-medium">{value ?? '—'}</dd></div>)}</dl>}
       <div className="mt-4 flex flex-wrap gap-2">
         {status?.canResume && <Button disabled={busy || Boolean(readError)} onClick={()=>void act('resume-access',{},'Percobaan akses diizinkan kembali.')}>Izinkan lanjut setelah meninjau akses</Button>}

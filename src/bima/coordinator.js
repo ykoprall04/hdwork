@@ -5,6 +5,7 @@ const {BATCH_SIZE, settings, validWorkorder, windowFor} = require('./contract');
 
 const HEARTBEAT_MS = 25_000;
 const CYCLE_MS = 8 * 60_000;
+const NO_VALID_IDENTIFIERS = 'NO_VALID_IDENTIFIERS';
 const runnerStates = new Set(['CLOSED','STARTING','LOGIN_REQUIRED','READY','BROWSER_FAILED','ACCESS_DENIED','RATE_LIMITED']);
 const failureCodes = new Set([
   'LOGIN_REQUIRED','BROWSER_FAILED','RATE_LIMITED','ACCESS_DENIED','UPSTREAM_HTTP','UPSTREAM_HTML',
@@ -18,7 +19,7 @@ function reject(statusCode, publicMessage) {
 
 function validateResult(result, keys) {
   const coverage = result?.coverage;
-  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage) ||
+  if (!keys.length || !coverage || typeof coverage !== 'object' || Array.isArray(coverage) ||
       Object.keys(coverage).length !== keys.length || !Number.isSafeInteger(result.requests)) reject(400);
   let found = 0, totalWO = 0, minimumRequests = 0;
   const seen = new Set();
@@ -53,10 +54,11 @@ function createCoordinator(store, clock = Date.now) {
   }
   function online(now) { return runner && now - runner.lastSeen < HEARTBEAT_MS; }
   function nextDue(state, now, window) {
-    if (state.failure && state.retryAt) return state.retryAt;
+    const retryAt = state.failure === NO_VALID_IDENTIFIERS && syncRequested ? 0 : state.retryAt;
+    if (state.failure && retryAt) return retryAt;
     const last = Math.max(lastCycleAt, state.completedAt || 0);
     const due = syncRequested || resumeAfterLogin || state.failure === 'ACCESS_RESUMED' || last < window.start ? now : last + state.config.interval * 60_000;
-    return Math.max(due, state.retryAt);
+    return Math.max(due, retryAt);
   }
   async function expire(state, window, now) {
     if (cycle && (!window.active || now >= cycle.deadline || !online(now))) {
@@ -77,6 +79,7 @@ function createCoordinator(store, clock = Date.now) {
     if (!online(now)) return 'WAITING_RUNNER';
     if (runner.state === 'LOGIN_REQUIRED') return 'LOGIN_REQUIRED';
     if (cycle) return 'SYNCING';
+    if (state.failure === NO_VALID_IDENTIFIERS) return NO_VALID_IDENTIFIERS;
     if (runner.state === 'BROWSER_FAILED' || (state.failure && state.failure !== 'ACCESS_RESUMED' &&
         (state.failedAt || 0) >= (state.completedAt || 0))) return 'FAILED';
     return runner.state === 'READY' ? 'CONNECTED' : 'WAITING_RUNNER';
@@ -89,15 +92,19 @@ function createCoordinator(store, clock = Date.now) {
       if (await expire(state, window, now)) state = await store.state();
       const scope = await store.scope();
       const due = nextDue(state, now, window);
+      const legacyEmpty = state.metrics?.requests === 0;
+      const skippedAt = state.failure === NO_VALID_IDENTIFIERS ? state.failedAt : legacyEmpty && !state.failure ? state.completedAt : null;
       return {
         settings: state.config, state: presentation(state, window, now),
         runner: online(now) ? runner.state : 'OFFLINE',
         scopeOrders: scope.orders, uniqueKeys: scope.keys.length,
-        metrics: state.metrics, completedAt: state.completedAt, failedAt: state.failedAt, failure: state.failure,
+        metrics: legacyEmpty ? null : state.metrics, completedAt: legacyEmpty ? null : state.completedAt,
+        failedAt: state.failedAt, failure: state.failure, skippedAt,
         nextAt: !state.config.enabled || state.failure === 'ACCESS_DENIED' ? null : !window.active || due >= window.end ? Math.max(window.nextStart,state.retryAt) : due,
         canResume: state.failure === 'ACCESS_DENIED',
         canControl: state.failure !== 'ACCESS_DENIED' && window.active && Boolean(online(now)) && ['READY','LOGIN_REQUIRED'].includes(runner.state) && !cycle && !loginRequested && !syncRequested,
-        canSync: state.failure !== 'ACCESS_DENIED' && window.active && Boolean(online(now)) && runner.state === 'READY' && !cycle && !loginRequested && !syncRequested && now >= state.retryAt
+        canSync: scope.keys.length > 0 && state.failure !== 'ACCESS_DENIED' && window.active && Boolean(online(now)) &&
+          runner.state === 'READY' && !cycle && !loginRequested && !syncRequested && (now >= state.retryAt || state.failure === NO_VALID_IDENTIFIERS)
       };
     }),
     configure: value => serialize(async () => {
@@ -121,11 +128,14 @@ function createCoordinator(store, clock = Date.now) {
       if (state.failure === 'ACCESS_DENIED') reject(409, 'Akses BIMA perlu ditinjau oleh Super Admin.');
       await expire(state, window, now);
       if (!window.active || !online(now) || !['READY','LOGIN_REQUIRED'].includes(runner.state) || cycle || loginRequested || syncRequested ||
-          (action === 'sync' && (now < state.retryAt || runner.state !== 'READY'))) {
+          (action === 'sync' && ((now < state.retryAt && state.failure !== NO_VALID_IDENTIFIERS) || runner.state !== 'READY'))) {
         reject(409, 'Runner belum siap atau sedang bekerja.');
       }
       if (action === 'login') loginRequested = true;
-      else syncRequested = true;
+      else {
+        if (!(await store.scope()).keys.length) reject(409, 'Tidak ada identifier BIMA valid dalam cakupan.');
+        syncRequested = true;
+      }
     }),
     poll: input => serialize(async () => {
       if (!/^[a-f0-9-]{36}$/.test(input?.runnerId || '') || !runnerStates.has(input.state)) reject(400);
@@ -168,6 +178,10 @@ function createCoordinator(store, clock = Date.now) {
         const scope = await store.scope();
         syncRequested = resumeAfterLogin = false;
         lastCycleAt = now;
+        if (!scope.keys.length) {
+          await store.fail(NO_VALID_IDENTIFIERS, now, now + state.config.interval * 60_000);
+          return {active: true, end: window.end};
+        }
         cycle = {id: randomUUID(), owner: runner.id, scope, startedAt: now, deadline: Math.min(window.end, now + CYCLE_MS)};
         return {active: true, end: window.end, job: {id: cycle.id, keys: scope.keys, deadline: cycle.deadline}};
       }
