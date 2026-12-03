@@ -185,7 +185,7 @@ function configFromFile(file) {
       (process.env.LOCALAPPDATA && profile.startsWith(path.join(process.env.LOCALAPPDATA,'Google','Chrome').toLowerCase() + path.sep))) {
     throw new Error('PROFILE_INVALID');
   }
-  return {endpoint, profile: input.profile, token: input.runnerToken, browser: browserConfig(input)};
+  return {endpoint, profile: input.profile, token: input.runnerToken, browser: browserConfig(input,{validateBimaUrls:true})};
 }
 
 async function main() {

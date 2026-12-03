@@ -6,14 +6,16 @@ const {PAGE_SIZE, BimaError} = require('./contract');
 
 const UI_TIMEOUT = 12_000;
 const controls = ['landingReady', 'loginRequired', 'searchInput', 'searchSubmit', 'nextPage'];
+const SSO_LOGIN = 'https://insera-sso.telkom.co.id/jw/web/login';
+const WORKORDER_LIST = 'https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist';
 
-function browserConfig(input) {
+function browserConfig(input, {validateBimaUrls = false} = {}) {
   const sso = new URL(input.ssoUrl);
   const list = new URL(input.workorderUrl);
   const landing = new URL(input.landingUrl);
   const search = new URL(input.searchUrl);
   if ([sso,list,landing,search].some(url => url.protocol !== 'https:' || url.username || url.password) ||
-      landing.origin !== list.origin || search.origin !== list.origin ||
+      search.origin !== list.origin || (validateBimaUrls && (sso.href !== SSO_LOGIN || list.href !== WORKORDER_LIST)) ||
       controls.some(key => typeof input.selectors?.[key] !== 'string' || !input.selectors[key].trim())) {
     throw new BimaError('CONFIG_INVALID');
   }
@@ -37,6 +39,7 @@ function rateLimitUntil(value, now) {
 function createBrowser(chromium, profile, config, clock = Date.now) {
   let context, page, authPopup, state = 'CLOSED', lastRequest = -Infinity;
   let requestDefaults, pendingSearch, navigationDenial, controlsDeadline = 0;
+  let landingAttempted = false, wfmRedirectHandled = false;
 
   function track(pageToKeep) {
     page = pageToKeep;
@@ -67,11 +70,16 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
   async function needsLogin() {
     const current = workingPage();
     const url = new URL(current.url());
-    return (url.origin === config.sso.origin && url.origin !== config.list.origin) ||
+    return matchesLocation(url.href, config.sso) || isWfmLogin(url.href) ||
       current.locator(config.selectors.loginRequired).first().isVisible();
   }
 
-  async function openLogin() {
+  function isWfmLogin(current) {
+    return matchesLocation(current, new URL('/jw/web/login', config.list));
+  }
+
+  async function openLogin({newAttempt = true} = {}) {
+    if (newAttempt) landingAttempted = wfmRedirectHandled = false;
     state = 'LOGIN_REQUIRED';
     const response = await navigate(config.sso);
     if (response && response.status() >= 400 && !await needsLogin()) throw new BimaError('CONTROL_UNAVAILABLE');
@@ -80,7 +88,10 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
   async function openList(allowed = () => true) {
     const response = await navigate(config.list);
     if (!allowed() || state === 'CLOSED') return;
-    if (response?.status() === 401 || await needsLogin()) return openLogin();
+    if (response?.status() === 401 || await needsLogin()) {
+      wfmRedirectHandled = isWfmLogin(workingPage().url());
+      return openLogin({newAttempt:false});
+    }
     if (response && response.status() >= 400) throw new BimaError('CONTROL_UNAVAILABLE');
   }
 
@@ -113,7 +124,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
   async function open(allowed = () => true) {
     state = 'STARTING';
     const owner = await chromium.launchPersistentContext(profile, {
-      channel: 'chrome', headless: false, timeout: UI_TIMEOUT,
+      channel: 'chrome', headless: false, chromiumSandbox: true, timeout: UI_TIMEOUT,
       acceptDownloads: false, serviceWorkers: 'block', args: ['--no-first-run', '--disable-session-crashed-bubble']
     });
     if (!allowed()) { await owner.close(); state = 'CLOSED'; return; }
@@ -159,7 +170,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
       })();
     });
     if (!allowed()) return close();
-    await openList(allowed);
+    await openLogin();
   }
 
   async function inspect() {
@@ -170,9 +181,18 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
       state = 'READY';
       return;
     }
-    if (state === 'LOGIN_REQUIRED' &&
+    if (isWfmLogin(current.url())) {
+      if (wfmRedirectHandled) return;
+      wfmRedirectHandled = true;
+      return openLogin({newAttempt:false});
+    }
+    wfmRedirectHandled = false;
+    if (matchesLocation(current.url(), config.sso) &&
+        await current.locator(config.selectors.loginRequired).first().isVisible()) landingAttempted = false;
+    if (state === 'LOGIN_REQUIRED' && !landingAttempted &&
         matchesLocation(current.url(), config.landing) &&
         await current.locator(config.selectors.landingReady).isVisible()) {
+      landingAttempted = true;
       state = 'STARTING';
       await openList();
     }

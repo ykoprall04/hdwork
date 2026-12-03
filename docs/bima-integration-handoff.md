@@ -4,7 +4,7 @@ BIMA menyediakan nomor dan status WO untuk PROSES CEK TIAL. Integrasi memakai ha
 
 ## Arsitektur
 
-- `src/bima/runner.js` menjalankan loop serial dan heartbeat melalui API loopback versi 1. Chrome hidup dalam persistent context headed pada sesi Windows operator. `src/bima/browser.js` memeriksa sesi, membuka SSO saat diperlukan, dan mengenali halaman landing lewat URL dan kontrol yang dikonfigurasi. Operator menyelesaikan login serta MFA. Runner membuka Workorder List. Profil menyimpan sesi secara lokal.
+- `src/bima/runner.js` menjalankan loop serial dan heartbeat melalui API loopback versi 1. Chrome hidup dalam persistent context headed dengan sandbox aktif pada sesi Windows operator. Startup dan pemulihan membuka InserA SSO. Operator menyelesaikan login serta MFA, lalu runner mengenali landing yang dikonfigurasi dan membuka Workorder List. Jika Workorder List mengembalikan halaman login WFM, browser kembali ke InserA SSO. Profil menyimpan sesi secara lokal.
 - `createBrowser().search()` mengisi filter dan memakai tombol pencarian atau halaman berikutnya pada UI. Intersepsi membatasi endpoint pencarian ke satu POST yang cocok dengan batch dan nomor halaman yang sedang diharapkan. Payload dari UI diteruskan apa adanya. Request otomatis ke endpoint ini diblokir, termasuk saat cakupan kosong. Default filter dan sort diperiksa konsisten antarhalaman pada batch yang sama. Batch maksimum 23 kunci, halaman berisi hingga 10 WO, dan jeda antarpencarian minimal 1,5 detik.
 - `src/bima/contract.js` memuat `lookupKey()`, `windowFor()`, dan `collect()`. Pencocokan persis memakai `c_channelid_tsel`. Kunci polos DGPS/LP/FMC ditrim tanpa mengubah nilai asli. Bentuk bersuffix berstatus **Format belum didukung**. Banyak order dapat berbagi satu kunci dan satu kunci dapat memiliki banyak WO.
 - `src/bima/coordinator.js` membatasi satu runner dan satu siklus pada proses Web aktif, dengan heartbeat kedaluwarsa 25 detik, batas siklus delapan menit, dan pemutusan saat jendela WIB berakhir. Web restart membatalkan lease yang sedang berjalan. Jadwal, waktu sukses terakhir, metrik, dan pembatasan 429 tersimpan di MySQL. Perintah manual menunggu poll runner dan hilang bila Web restart. Jendela harian bawaan 07.30–22.00 WIB, dengan interval 10 menit. Interval dapat diatur 1–240 menit dengan jam mulai sebelum jam berhenti pada hari yang sama.
@@ -31,9 +31,9 @@ Buat direktori privat akun operator dengan ACL terbatas di luar checkout. Buat d
   "apiUrl": "http://127.0.0.1:3090/",
   "runnerToken": "<token loopback privat>",
   "profile": "C:\\Users\\OPERATOR\\AppData\\Local\\HDWork2-BIMA\\chrome-profile",
-  "ssoUrl": "https://<host-sso>/<jalur-login>",
-  "landingUrl": "https://<host-wfm>/<jalur-landing>",
-  "workorderUrl": "https://<host-wfm>/<jalur-workorder-list>",
+  "ssoUrl": "https://insera-sso.telkom.co.id/jw/web/login",
+  "landingUrl": "https://<host-landing-sso>/<jalur-landing>",
+  "workorderUrl": "https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist",
   "searchUrl": "https://<host-wfm>/<endpoint-POST-pencarian>",
   "selectors": {
     "landingReady": "<indikator landing setelah MFA>",

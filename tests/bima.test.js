@@ -6,7 +6,7 @@ const {randomUUID} = require('node:crypto');
 const {collect,lookupKey,settings,windowFor,SCOPE,DEFAULT_SETTINGS} = require('../src/bima/contract');
 const {createStore,attachSnapshot,eligible} = require('../src/bima/store');
 const {createCoordinator} = require('../src/bima/coordinator');
-const {createBrowser} = require('../src/bima/browser');
+const {createBrowser,browserConfig} = require('../src/bima/browser');
 const {EventEmitter} = require('node:events');
 const {authorizeRunner,adminRoutes,runnerRoutes} = require('../src/bima/routes');
 const {createApiOnlyApp} = require('../src/api-only-app');
@@ -210,12 +210,55 @@ test('browser treats navigation 403 as denial before considering login, and pres
     const page={setDefaultTimeout(){},isClosed:()=>false,goto:async()=>{navigations++;return {status:()=>status,headerValue:async()=> '75'};}};
     const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
     const browser=createBrowser({launchPersistentContext:async()=>context},'fixture',{
-      list:new URL('https://work.example/list'),search:new URL('https://work.example/search')
+      sso:new URL('https://sso.example/login'),list:new URL('https://work.example/list'),search:new URL('https://work.example/search')
     },()=>now);
     await assert.rejects(browser.open(),status===403?{code:'ACCESS_DENIED'}:{code:'RATE_LIMITED',retryAt:now+75_000});
     assert.equal(navigations,1);
     await browser.close();
   }
+});
+
+test('BIMA uses InserA SSO for startup, manual login and WFM login redirects with Chrome sandbox enabled',async () => {
+  const sso='https://insera-sso.telkom.co.id/jw/web/login';
+  const list='https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist';
+  const wfmLogin='https://wfm.telkom.co.id/jw/web/login';
+  const landing='https://portal.example/welcome';
+  const input={ssoUrl:sso,workorderUrl:list,landingUrl:landing,searchUrl:'https://wfm.telkom.co.id/search',
+    selectors:{landingReady:'#landing',loginRequired:'#login',searchInput:'#input',searchSubmit:'#submit',nextPage:'#next'}};
+  const config=browserConfig(input,{validateBimaUrls:true});
+  assert.throws(()=>browserConfig({...input,ssoUrl:wfmLogin},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
+  assert.throws(()=>browserConfig({...input,searchUrl:'https://portal.example/search'},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
+  let current='about:blank', accept=false, attempts=[];
+  const page={setDefaultTimeout(){},isClosed:()=>false,url:()=>current,
+    locator:selector=>{
+      const el={isVisible:async()=>selector==='#login'?[sso,wfmLogin].includes(current):selector==='#landing'?current===landing:current===list};
+      return {...el,first:()=>el};
+    },
+    goto:async target=>{attempts.push(target);current=target===list&&!accept?wfmLogin:target;return {status:()=>200};}};
+  const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
+  const browser=createBrowser({launchPersistentContext:async(_profile,options)=>{
+    assert.equal(options.chromiumSandbox,true);
+    assert.equal(options.args.includes('--no-sandbox'),false);
+    return context;
+  }},'fixture',config);
+  await browser.open();
+  assert.deepEqual(attempts,[sso]);
+  current=landing;
+  await browser.inspect();
+  assert.deepEqual(attempts,[sso,list,sso]);
+  current=landing;
+  await browser.inspect();
+  assert.deepEqual(attempts,[sso,list,sso]);
+  await browser.openLogin();
+  accept=true;
+  current=landing;
+  await browser.inspect();
+  assert.equal(browser.state(),'READY');
+  current=wfmLogin;
+  await browser.inspect();
+  assert.equal(browser.state(),'LOGIN_REQUIRED');
+  assert.deepEqual(attempts,[sso,list,sso,sso,list,sso]);
+  await browser.close();
 });
 
 test('failed last page preserves snapshot, login resumes and successful empty results publish',async () => {
