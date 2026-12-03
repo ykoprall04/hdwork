@@ -55,7 +55,11 @@ Ganti `ssoUrl` dan `landingUrl` dari konfigurasi runner lama dengan `entryUrl` s
 
 Log `bima-auth` mencatat fase serta label route SSO, WFM, atau redirect lainnya. Route WFM di namespace Workorder memakai pathname yang lolos pola terbatas. Query, fragmen, payload, header, dan nilai form dikeluarkan dari log.
 
-Validasi live Windows staging mengikuti redirect portal BIMA melalui InserA hingga WFM `/jw/web/userview/new_wfm/v/_/welcome`. Runner mengenali **Welcome to New WFM**, mengeklik **WORKORDER**, dan membaca dua WO untuk dua identifier berizin dalam satu request. Kedua hasil tersimpan di MySQL staging dan tampil di PROSES CEK, termasuk order ESKALASI. Jalur pemulihan setelah sesi live kedaluwarsa dan operasi ketika Windows terkunci masih perlu diverifikasi terpisah.
+Validasi live Windows staging mengikuti redirect portal BIMA melalui InserA hingga WFM `/jw/web/userview/new_wfm/v/_/welcome`. Runner mengenali **Welcome to New WFM**, mengeklik **WORKORDER**, dan membaca dua WO untuk dua identifier berizin dalam satu request. Kedua hasil tersimpan di MySQL staging dan tampil di PROSES CEK, termasuk order ESKALASI.
+
+Pada uji siklus hidup, Windows terdeteksi terkunci saat runner menerima job dan selesai memublikasikan dua WO ke staging. Browser juga tertutup sekitar 3,2 detik setelah batas jadwal staging, dengan snapshot tetap utuh. Lock diuji terpisah dari logout dan login ulang.
+
+Pada 4 Desember 2026, runner diuji dengan jendela staging sementara. Profil yang dibuka kembali setelah penutupan sebelumnya memerlukan autentikasi. Runner membuka portal BIMA, mengikuti redirect ke InserA, dan melaporkan `LOGIN_REQUIRED`. Verifikasi baca MySQL memastikan dua baris snapshot, isi, dan waktu publikasi tetap sama. Login awal manual belum selesai selama uji tersebut, sehingga logout dari sesi aktif, login ulang setelah logout, dan penerbitan snapshot baru sesudah pemulihan belum terverifikasi. Jadwal dikembalikan ke 07.30–22.00 WIB, Chrome staging ditutup, dan task runner staging tetap nonaktif.
 
 ## Penerimaan staging lokal dengan Codex CLI
 
