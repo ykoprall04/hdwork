@@ -207,7 +207,8 @@ test('browser treats navigation 403 as denial before considering login, and pres
   const now=Date.parse('2026-12-03T07:30:00+07:00');
   for (const status of [403,429]) {
     let navigations=0;
-    const page={setDefaultTimeout(){},isClosed:()=>false,goto:async()=>{navigations++;return {status:()=>status,headerValue:async()=> '75'};}};
+    const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},isClosed:()=>false,url:()=> 'about:blank',
+      goto:async()=>{navigations++;return {status:()=>status,headerValue:async()=> '75'};}});
     const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
     const browser=createBrowser({launchPersistentContext:async()=>context},'fixture',{
       sso:new URL('https://sso.example/login'),list:new URL('https://work.example/list'),search:new URL('https://work.example/search')
@@ -218,46 +219,71 @@ test('browser treats navigation 403 as denial before considering login, and pres
   }
 });
 
-test('BIMA uses InserA SSO for startup, manual login and WFM login redirects with Chrome sandbox enabled',async () => {
+test('BIMA waits through OTP and redirects before WFM handoff and recovers only after established session loss',async () => {
   const sso='https://insera-sso.telkom.co.id/jw/web/login';
   const list='https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist';
   const wfmLogin='https://wfm.telkom.co.id/jw/web/login';
-  const landing='https://portal.example/welcome';
-  const input={ssoUrl:sso,workorderUrl:list,landingUrl:landing,searchUrl:'https://wfm.telkom.co.id/search',
+  const portal='https://portal.example/welcome';
+  const landing='https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/home';
+  const input={ssoUrl:sso,workorderUrl:list,landingUrl:portal,searchUrl:'https://wfm.telkom.co.id/search',
     selectors:{landingReady:'#landing',loginRequired:'#login',searchInput:'#input',searchSubmit:'#submit',nextPage:'#next'}};
   const config=browserConfig(input,{validateBimaUrls:true});
   assert.throws(()=>browserConfig({...input,ssoUrl:wfmLogin},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
   assert.throws(()=>browserConfig({...input,searchUrl:'https://portal.example/search'},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
-  let current='about:blank', accept=false, attempts=[];
-  const page={setDefaultTimeout(){},isClosed:()=>false,url:()=>current,
+  let current='about:blank', accept=false, complete=true, otp=false;
+  const attempts=[], events=[], frame={};
+  const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},isClosed:()=>false,url:()=>current,mainFrame:()=>frame,
+    evaluate:async()=>complete,
     locator:selector=>{
-      const el={isVisible:async()=>selector==='#login'?[sso,wfmLogin].includes(current):selector==='#landing'?current===landing:current===list};
+      const el={isVisible:async()=>selector==='#login'?[sso,wfmLogin].includes(current):
+        selector==='#landing'?[landing,portal].includes(current):selector.startsWith('input[')?otp:current===list};
       return {...el,first:()=>el};
     },
-    goto:async target=>{attempts.push(target);current=target===list&&!accept?wfmLogin:target;return {status:()=>200};}};
+    goto:async target=>{attempts.push(target);current=target===list&&!accept?wfmLogin:target;page.emit('framenavigated',frame);return {status:()=>200};}});
   const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
   const browser=createBrowser({launchPersistentContext:async(_profile,options)=>{
     assert.equal(options.chromiumSandbox,true);
     assert.equal(options.args.includes('--no-sandbox'),false);
     return context;
-  }},'fixture',config);
+  }},'fixture',config,Date.now,event=>events.push(event));
   await browser.open();
   assert.deepEqual(attempts,[sso]);
-  current=landing;
+  await browser.openLogin();
+  current=portal;
   await browser.inspect();
-  assert.deepEqual(attempts,[sso,list,sso]);
-  current=landing;
+  current=wfmLogin;
   await browser.inspect();
-  assert.deepEqual(attempts,[sso,list,sso]);
+  current=landing;
+  complete=false;
+  await browser.inspect();
+  complete=true;
+  otp=true;
+  await browser.inspect();
+  otp=false;
+  const request={isNavigationRequest:()=>true,frame:()=>frame};
+  page.emit('request',request);
+  await browser.inspect();
+  assert.deepEqual(attempts,[sso]);
+  page.emit('requestfinished',request);
+  await browser.inspect();
+  await browser.inspect();
+  assert.deepEqual(attempts,[sso,list]);
+  assert.equal(browser.state(),'LOGIN_REQUIRED');
+  assert.ok(events.some(e=>e.phase==='HANDOFF_REJECTED'));
   await browser.openLogin();
   accept=true;
   current=landing;
   await browser.inspect();
+  await browser.inspect();
   assert.equal(browser.state(),'READY');
+  current=landing+'?token=private-test#otp-private-test';
+  page.emit('framenavigated',frame);
+  assert.ok(events.some(e=>e.route==='WFM /jw/web/userview/new_wfm/v/_/home'));
+  assert.doesNotMatch(JSON.stringify(events),/private-test|token=|https:/);
   current=wfmLogin;
   await browser.inspect();
   assert.equal(browser.state(),'LOGIN_REQUIRED');
-  assert.deepEqual(attempts,[sso,list,sso,sso,list,sso]);
+  assert.deepEqual(attempts,[sso,list,sso,list,sso]);
   await browser.close();
 });
 

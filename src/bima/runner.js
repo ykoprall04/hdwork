@@ -192,7 +192,9 @@ async function main() {
   const config = configFromFile(process.argv[2]);
   // Use the same lockfile-managed Playwright package as the browser fixtures.
   const {chromium} = require('../../frontend/node_modules/playwright');
-  const browser = createBrowser(chromium,config.profile,config.browser);
+  const browser = createBrowser(chromium,config.profile,config.browser,Date.now,transition => {
+    console.info(JSON.stringify({event:'bima-auth',...transition}));
+  });
   const api = async (action, input) => {
     const response = await fetch(new URL('/internal/bima/v1/' + action,config.endpoint), {
       method:'POST', redirect:'error', headers:{'Content-Type':'application/json',Authorization:'Bearer '+config.token},

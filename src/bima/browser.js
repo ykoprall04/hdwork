@@ -36,10 +36,54 @@ function rateLimitUntil(value, now) {
   return Number.isFinite(date) && date > now ? date : now + 10 * 60_000;
 }
 
-function createBrowser(chromium, profile, config, clock = Date.now) {
+function createBrowser(chromium, profile, config, clock = Date.now, trace = () => {}) {
   let context, page, authPopup, state = 'CLOSED', lastRequest = -Infinity;
   let requestDefaults, pendingSearch, navigationDenial, controlsDeadline = 0;
-  let landingAttempted = false, wfmRedirectHandled = false;
+  let phase = 'CLOSED', traceKey;
+  const pendingNavigation = new WeakMap();
+  const otpControl = 'input[autocomplete="one-time-code"],input[name*="otp" i],input[id*="otp" i]';
+
+  function routeLabel(value) {
+    const url = new URL(value);
+    if (matchesLocation(value, config.sso)) return 'InserA /jw/web/login';
+    if (isWfmLogin(value)) return 'WFM /jw/web/login';
+    if (matchesLocation(value, config.list)) return 'WFM Workorder List';
+    if (url.origin === config.list.origin) {
+      return /^\/jw\/web\/userview\/new_wfm\/v\/_\/[a-z_-]{1,32}\/?$/.test(url.pathname)
+        ? 'WFM ' + url.pathname : 'WFM other route';
+    }
+    if (matchesLocation(value, config.landing)) return 'Configured SSO application landing';
+    return url.origin === config.sso.origin ? 'InserA authentication route' : 'Other redirect';
+  }
+
+  function report(current, event) {
+    const route = routeLabel(current.url());
+    const key = JSON.stringify([phase,route,event]);
+    if (traceKey === key) return;
+    traceKey = key;
+    trace({phase,route,event});
+  }
+
+  function setPhase(next, event) {
+    phase = next;
+    if (page && !page.isClosed()) report(page,event);
+  }
+
+  function watch(tab) {
+    const requests = new Set();
+    pendingNavigation.set(tab,requests);
+    tab.on('request',request => {
+      if (!request.isNavigationRequest()) return;
+      try {
+        if (request.frame() === tab.mainFrame()) requests.add(request);
+      } catch { /* The initial popup navigation may not have an associated frame yet. */ }
+    });
+    tab.on('requestfinished',request => requests.delete(request));
+    tab.on('requestfailed',request => requests.delete(request));
+    tab.on('framenavigated',frame => {
+      if (frame === tab.mainFrame()) report(tab,'navigation');
+    });
+  }
 
   function track(pageToKeep) {
     page = pageToKeep;
@@ -71,35 +115,56 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
     const current = workingPage();
     const url = new URL(current.url());
     return matchesLocation(url.href, config.sso) || isWfmLogin(url.href) ||
-      current.locator(config.selectors.loginRequired).first().isVisible();
+      (url.origin === config.list.origin && await current.locator(config.selectors.loginRequired).first().isVisible());
   }
 
   function isWfmLogin(current) {
     return matchesLocation(current, new URL('/jw/web/login', config.list));
   }
 
-  async function openLogin({newAttempt = true} = {}) {
-    if (newAttempt) landingAttempted = wfmRedirectHandled = false;
+  async function openLogin() {
+    if (phase === 'AUTHENTICATING') return;
     state = 'LOGIN_REQUIRED';
+    setPhase('AUTHENTICATING','open-sso');
+    if (matchesLocation(workingPage().url(),config.sso)) return;
     const response = await navigate(config.sso);
     if (response && response.status() >= 400 && !await needsLogin()) throw new BimaError('CONTROL_UNAVAILABLE');
   }
 
-  async function openList(allowed = () => true) {
+  async function openList() {
+    setPhase('VERIFYING_WFM','open-workorder-list');
     const response = await navigate(config.list);
-    if (!allowed() || state === 'CLOSED') return;
-    if (response?.status() === 401 || await needsLogin()) {
-      wfmRedirectHandled = isWfmLogin(workingPage().url());
-      return openLogin({newAttempt:false});
-    }
+    if (state === 'CLOSED') return;
+    if (response?.status() === 401) return rejectHandoff();
     if (response && response.status() >= 400) throw new BimaError('CONTROL_UNAVAILABLE');
   }
 
-  async function controlsReady() {
-    const current = workingPage();
+  function rejectHandoff() {
+    state = 'LOGIN_REQUIRED';
+    setPhase('HANDOFF_REJECTED','wfm-session-not-established');
+  }
+
+  async function controlsReady(current = workingPage()) {
     if (!matchesLocation(current.url(), config.list)) return false;
     return await current.locator(config.selectors.searchInput).isVisible() &&
       await current.locator(config.selectors.searchSubmit).isVisible();
+  }
+
+  async function settled(current) {
+    const url = current.url();
+    const requests = pendingNavigation.get(current);
+    if (requests?.size) return false;
+    const complete = await current.evaluate(() => document.readyState === 'complete').catch(() => false);
+    return complete && current.url() === url && !requests?.size;
+  }
+
+  async function wfmLanding(current) {
+    const url = new URL(current.url());
+    if (url.origin !== config.list.origin || isWfmLogin(url.href) || matchesLocation(url.href,config.list)) return false;
+    if (!(matchesLocation(url.href,config.landing) || url.pathname.startsWith('/jw/web/userview/new_wfm/'))) return false;
+    if (await current.locator(config.selectors.loginRequired).first().isVisible() ||
+        await current.locator(otpControl).first().isVisible()) return false;
+    return current.locator(config.selectors.landingReady).first().isVisible();
   }
 
   async function gateSearch(route) {
@@ -142,32 +207,20 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
     });
     await owner.route(url => url.href === config.search.href, gateSearch);
     track(owner.pages()[0] || await owner.newPage());
+    watch(page);
     for (const extra of owner.pages().slice(1)) await extra.close();
     owner.on('close', () => {
       if (owner !== context) return;
       context = page = authPopup = null;
       state = 'BROWSER_FAILED';
+      phase = 'CLOSED';
     });
     owner.on('page', extra => {
       if (extra === page) return;
-      if (state !== 'LOGIN_REQUIRED' || authPopup) { void extra.close().catch(() => {}); return; }
+      if (phase !== 'AUTHENTICATING' || authPopup) { void extra.close().catch(() => {}); return; }
       authPopup = extra;
-      void (async () => {
-        let adopted = false;
-        try {
-          await extra.waitForURL(url => matchesLocation(url.href,config.landing), {timeout:120_000});
-          await extra.locator(config.selectors.landingReady).waitFor({timeout:UI_TIMEOUT});
-          if (context !== owner || state !== 'LOGIN_REQUIRED') return;
-          const prior = page;
-          track(extra);
-          adopted = true;
-          await prior?.close();
-        } catch { /* The primary tab remains the work tab. */ }
-        finally {
-          if (authPopup === extra) authPopup = null;
-          if (!adopted) await extra.close().catch(() => {});
-        }
-      })();
+      watch(extra);
+      extra.once('close', () => { if (authPopup === extra) authPopup = null; });
     });
     if (!allowed()) return close();
     await openLogin();
@@ -175,30 +228,29 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
 
   async function inspect() {
     if (navigationDenial) throw navigationDenial;
-    if (state === 'LOGIN_REQUIRED' && page?.isClosed() && authPopup) return;
+    if (phase === 'AUTHENTICATING' && authPopup && !authPopup.isClosed()) {
+      if (!await settled(authPopup) || !(await controlsReady(authPopup) || await wfmLanding(authPopup))) return;
+      const prior = page;
+      track(authPopup);
+      authPopup = null;
+      await prior?.close();
+    }
     const current = workingPage();
-    if (await controlsReady()) {
+    const url = current.url();
+    if (!await settled(current)) return;
+    if (await controlsReady() && current.url() === url) {
       state = 'READY';
-      return;
+      setPhase('READY','workorder-controls-ready');
+    } else if (phase === 'AUTHENTICATING') {
+      // A portal, federated callback or login URL in the chain is not a WFM session.
+      if (await wfmLanding(current) && await settled(current) && current.url() === url) await openList();
+    } else if (phase === 'VERIFYING_WFM') {
+      if (await needsLogin()) rejectHandoff();
+      else if (clock() >= controlsDeadline) rejectHandoff();
+    } else if (phase === 'READY') {
+      if (await needsLogin()) await openLogin();
+      else if (clock() >= controlsDeadline) throw new BimaError('CONTROL_UNAVAILABLE');
     }
-    if (isWfmLogin(current.url())) {
-      if (wfmRedirectHandled) return;
-      wfmRedirectHandled = true;
-      return openLogin({newAttempt:false});
-    }
-    wfmRedirectHandled = false;
-    if (matchesLocation(current.url(), config.sso) &&
-        await current.locator(config.selectors.loginRequired).first().isVisible()) landingAttempted = false;
-    if (state === 'LOGIN_REQUIRED' && !landingAttempted &&
-        matchesLocation(current.url(), config.landing) &&
-        await current.locator(config.selectors.landingReady).isVisible()) {
-      landingAttempted = true;
-      state = 'STARTING';
-      await openList();
-    }
-    if (await controlsReady()) state = 'READY';
-    else if (state !== 'LOGIN_REQUIRED' && await needsLogin()) await openLogin();
-    else if (state !== 'LOGIN_REQUIRED' && clock() >= controlsDeadline) throw new BimaError('CONTROL_UNAVAILABLE');
   }
 
   async function search(batch, number, signal, allowed = () => true) {
@@ -255,6 +307,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
     context = page = authPopup = null;
     navigationDenial = null;
     state = 'CLOSED';
+    phase = 'CLOSED';
     if (owner) await owner.close();
   }
 
