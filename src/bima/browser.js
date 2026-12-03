@@ -5,21 +5,22 @@ const {isDeepStrictEqual} = require('node:util');
 const {PAGE_SIZE, BimaError} = require('./contract');
 
 const UI_TIMEOUT = 12_000;
-const controls = ['landingReady', 'loginRequired', 'searchInput', 'searchSubmit', 'nextPage'];
+const controls = ['landingReady', 'workorderOpen', 'loginRequired', 'searchInput', 'searchSubmit', 'nextPage'];
+const BIMA_ENTRY = 'https://bima.telkom.co.id/';
 const SSO_LOGIN = 'https://insera-sso.telkom.co.id/jw/web/login';
 const WORKORDER_LIST = 'https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist';
 
 function browserConfig(input, {validateBimaUrls = false} = {}) {
-  const sso = new URL(input.ssoUrl);
+  const entry = new URL(input.entryUrl);
+  const sso = new URL(SSO_LOGIN);
   const list = new URL(input.workorderUrl);
-  const landing = new URL(input.landingUrl);
   const search = new URL(input.searchUrl);
-  if ([sso,list,landing,search].some(url => url.protocol !== 'https:' || url.username || url.password) ||
-      search.origin !== list.origin || (validateBimaUrls && (sso.href !== SSO_LOGIN || list.href !== WORKORDER_LIST)) ||
+  if ([entry,list,search].some(url => url.protocol !== 'https:' || url.username || url.password) ||
+      search.origin !== list.origin || (validateBimaUrls && (entry.href !== BIMA_ENTRY || list.href !== WORKORDER_LIST)) ||
       controls.some(key => typeof input.selectors?.[key] !== 'string' || !input.selectors[key].trim())) {
     throw new BimaError('CONFIG_INVALID');
   }
-  return {sso, list, landing, search, selectors: input.selectors};
+  return {entry, sso, list, search, selectors: input.selectors};
 }
 
 function matchesLocation(value, target) {
@@ -38,13 +39,14 @@ function rateLimitUntil(value, now) {
 
 function createBrowser(chromium, profile, config, clock = Date.now, trace = () => {}) {
   let context, page, authPopup, state = 'CLOSED', lastRequest = -Infinity;
-  let requestDefaults, pendingSearch, navigationDenial, controlsDeadline = 0;
+  let requestDefaults, pendingSearch, navigationDenial, navigationRate, controlsDeadline = 0;
   let phase = 'CLOSED', traceKey;
   const pendingNavigation = new WeakMap();
   const otpControl = 'input[autocomplete="one-time-code"],input[name*="otp" i],input[id*="otp" i]';
 
   function routeLabel(value) {
     const url = new URL(value);
+    if (matchesLocation(value, config.entry)) return 'BIMA portal';
     if (matchesLocation(value, config.sso)) return 'InserA /jw/web/login';
     if (isWfmLogin(value)) return 'WFM /jw/web/login';
     if (matchesLocation(value, config.list)) return 'WFM Workorder List';
@@ -52,7 +54,6 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
       return /^\/jw\/web\/userview\/new_wfm\/v\/_\/[a-z_-]{1,32}\/?$/.test(url.pathname)
         ? 'WFM ' + url.pathname : 'WFM other route';
     }
-    if (matchesLocation(value, config.landing)) return 'Configured SSO application landing';
     return url.origin === config.sso.origin ? 'InserA authentication route' : 'Other redirect';
   }
 
@@ -125,18 +126,20 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
   async function openLogin() {
     if (phase === 'AUTHENTICATING') return;
     state = 'LOGIN_REQUIRED';
-    setPhase('AUTHENTICATING','open-sso');
-    if (matchesLocation(workingPage().url(),config.sso)) return;
-    const response = await navigate(config.sso);
+    setPhase('AUTHENTICATING','open-bima-portal');
+    const response = await navigate(config.entry);
     if (response && response.status() >= 400 && !await needsLogin()) throw new BimaError('CONTROL_UNAVAILABLE');
   }
 
-  async function openList() {
-    setPhase('VERIFYING_WFM','open-workorder-list');
-    const response = await navigate(config.list);
-    if (state === 'CLOSED') return;
-    if (response?.status() === 401) return rejectHandoff();
-    if (response && response.status() >= 400) throw new BimaError('CONTROL_UNAVAILABLE');
+  async function openList(current) {
+    setPhase('VERIFYING_WFM','click-workorder');
+    controlsDeadline = clock() + UI_TIMEOUT;
+    try {
+      await current.locator(config.selectors.workorderOpen).click();
+    } catch (error) {
+      if (navigationDenial) throw navigationDenial;
+      if (phase === 'VERIFYING_WFM') rejectHandoff();
+    }
   }
 
   function rejectHandoff() {
@@ -161,11 +164,11 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
   async function landingReady(current) {
     const url = new URL(current.url());
     if (matchesLocation(url.href,config.sso) || isWfmLogin(url.href) || matchesLocation(url.href,config.list)) return false;
-    const inWfmWorkspace = url.origin === config.list.origin && url.pathname.startsWith('/jw/web/userview/new_wfm/');
-    if (!matchesLocation(url.href,config.landing) && !inWfmWorkspace) return false;
+    if (url.origin !== config.list.origin && url.origin !== config.entry.origin) return false;
     if (await current.locator(config.selectors.loginRequired).first().isVisible() ||
         await current.locator(otpControl).first().isVisible()) return false;
-    return current.locator(config.selectors.landingReady).first().isVisible();
+    return await current.locator(config.selectors.landingReady).first().isVisible() &&
+      await current.locator(config.selectors.workorderOpen).isVisible();
   }
 
   async function gateSearch(route) {
@@ -196,14 +199,20 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
     if (!allowed()) { await owner.close(); state = 'CLOSED'; return; }
     context = owner;
     owner.on('response', response => {
-      if (owner !== context || response.status() !== 403) return;
+      const status = response.status();
+      if (owner !== context || ![403,429].includes(status)) return;
       const request = response.request();
       if (!request.isNavigationRequest()) return;
       try {
         const frame = request.frame();
         if (frame !== frame.page().mainFrame()) return;
-        navigationDenial = new BimaError('ACCESS_DENIED');
-        pendingSearch?.reject(navigationDenial);
+        if (status === 403) {
+          navigationDenial = new BimaError('ACCESS_DENIED');
+          pendingSearch?.reject(navigationDenial);
+        } else {
+          navigationRate = response.headerValue('retry-after').catch(() => null)
+            .then(value => new BimaError('RATE_LIMITED',rateLimitUntil(value,clock())));
+        }
       } catch { /* Navigation without an associated frame is checked by goto. */ }
     });
     await owner.route(url => url.href === config.search.href, gateSearch);
@@ -218,7 +227,7 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
     });
     owner.on('page', extra => {
       if (extra === page) return;
-      if (phase !== 'AUTHENTICATING' || authPopup) { void extra.close().catch(() => {}); return; }
+      if (!['AUTHENTICATING','VERIFYING_WFM'].includes(phase) || authPopup) { void extra.close().catch(() => {}); return; }
       authPopup = extra;
       watch(extra);
       extra.once('close', () => { if (authPopup === extra) authPopup = null; });
@@ -229,12 +238,16 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
 
   async function inspect() {
     if (navigationDenial) throw navigationDenial;
-    if (phase === 'AUTHENTICATING' && authPopup && !authPopup.isClosed()) {
-      if (!await settled(authPopup) || !(await controlsReady(authPopup) || await landingReady(authPopup))) return;
-      const prior = page;
-      track(authPopup);
-      authPopup = null;
-      await prior?.close();
+    if (navigationRate) throw await navigationRate;
+    if (authPopup && !authPopup.isClosed()) {
+      if (await settled(authPopup) && (await controlsReady(authPopup) ||
+          (phase === 'AUTHENTICATING' && await landingReady(authPopup)) ||
+          (phase === 'VERIFYING_WFM' && isWfmLogin(authPopup.url())))) {
+        const prior = page;
+        track(authPopup);
+        authPopup = null;
+        await prior?.close();
+      } else if (phase === 'AUTHENTICATING') return;
     }
     const current = workingPage();
     const url = current.url();
@@ -243,8 +256,7 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
       state = 'READY';
       setPhase('READY','workorder-controls-ready');
     } else if (phase === 'AUTHENTICATING') {
-      // Only the configured final landing or a ready WFM workspace earns one handoff.
-      if (await landingReady(current) && await settled(current) && current.url() === url) await openList();
+      if (await landingReady(current) && await settled(current) && current.url() === url) await openList(current);
     } else if (phase === 'VERIFYING_WFM') {
       if (await needsLogin()) rejectHandoff();
       else if (clock() >= controlsDeadline) rejectHandoff();
@@ -307,6 +319,7 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
     const owner = context;
     context = page = authPopup = null;
     navigationDenial = null;
+    navigationRate = null;
     state = 'CLOSED';
     phase = 'CLOSED';
     if (owner) await owner.close();

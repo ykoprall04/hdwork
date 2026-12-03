@@ -211,7 +211,8 @@ test('browser treats navigation 403 as denial before considering login, and pres
       goto:async()=>{navigations++;return {status:()=>status,headerValue:async()=> '75'};}});
     const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
     const browser=createBrowser({launchPersistentContext:async()=>context},'fixture',{
-      sso:new URL('https://sso.example/login'),list:new URL('https://work.example/list'),search:new URL('https://work.example/search')
+      entry:new URL('https://bima.example/'),sso:new URL('https://sso.example/login'),
+      list:new URL('https://work.example/list'),search:new URL('https://work.example/search')
     },()=>now);
     await assert.rejects(browser.open(),status===403?{code:'ACCESS_DENIED'}:{code:'RATE_LIMITED',retryAt:now+75_000});
     assert.equal(navigations,1);
@@ -219,27 +220,29 @@ test('browser treats navigation 403 as denial before considering login, and pres
   }
 });
 
-test('BIMA waits through OTP and redirects before WFM handoff and recovers only after established session loss',async () => {
+test('BIMA launches the portal and clicks WORKORDER only on a settled New WFM welcome page',async () => {
+  const entry='https://bima.telkom.co.id/';
   const sso='https://insera-sso.telkom.co.id/jw/web/login';
   const list='https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist';
   const wfmLogin='https://wfm.telkom.co.id/jw/web/login';
   const portal='https://portal.example/welcome';
   const landing='https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/home';
-  const input={ssoUrl:sso,workorderUrl:list,landingUrl:portal,searchUrl:'https://wfm.telkom.co.id/search',
-    selectors:{landingReady:'#landing',loginRequired:'#login',searchInput:'#input',searchSubmit:'#submit',nextPage:'#next'}};
+  const input={entryUrl:entry,workorderUrl:list,searchUrl:'https://wfm.telkom.co.id/search',
+    selectors:{landingReady:'#landing',workorderOpen:'#workorder',loginRequired:'#login',searchInput:'#input',searchSubmit:'#submit',nextPage:'#next'}};
   const config=browserConfig(input,{validateBimaUrls:true});
-  assert.throws(()=>browserConfig({...input,ssoUrl:wfmLogin},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
+  for (const url of [sso,wfmLogin]) assert.throws(()=>browserConfig({...input,entryUrl:url},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
   assert.throws(()=>browserConfig({...input,searchUrl:'https://portal.example/search'},{validateBimaUrls:true}),{code:'CONFIG_INVALID'});
   let current='about:blank', accept=false, complete=true, otp=false;
-  const attempts=[], events=[], frame={};
+  const attempts=[], clicks=[], events=[], frame={};
   const page=Object.assign(new EventEmitter(),{setDefaultTimeout(){},isClosed:()=>false,url:()=>current,mainFrame:()=>frame,
     evaluate:async()=>complete,
     locator:selector=>{
       const el={isVisible:async()=>selector==='#login'?[sso,wfmLogin].includes(current):
-        selector==='#landing'?[landing,portal].includes(current):selector.startsWith('input[')?otp:current===list};
+        ['#landing','#workorder'].includes(selector)?[landing,portal].includes(current):selector.startsWith('input[')?otp:current===list,
+      click:async()=>{clicks.push(selector);current=accept?list:wfmLogin;page.emit('framenavigated',frame);}};
       return {...el,first:()=>el};
     },
-    goto:async target=>{attempts.push(target);current=target===list&&!accept?wfmLogin:target;page.emit('framenavigated',frame);return {status:()=>200};}});
+    goto:async target=>{attempts.push(target);current=sso;page.emit('framenavigated',frame);return {status:()=>200};}});
   const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
   const browser=createBrowser({launchPersistentContext:async(_profile,options)=>{
     assert.equal(options.chromiumSandbox,true);
@@ -247,13 +250,13 @@ test('BIMA waits through OTP and redirects before WFM handoff and recovers only 
     return context;
   }},'fixture',config,Date.now,event=>events.push(event));
   await browser.open();
-  assert.deepEqual(attempts,[sso]);
+  assert.deepEqual(attempts,[entry]);
   await browser.openLogin();
   current='https://other.example/callback?code=private-test';
   complete=true;
   await browser.inspect();
   current=portal;
-  complete=false;
+  complete=true;
   await browser.inspect();
   current=wfmLogin;
   await browser.inspect();
@@ -267,16 +270,18 @@ test('BIMA waits through OTP and redirects before WFM handoff and recovers only 
   const request={isNavigationRequest:()=>true,frame:()=>frame};
   page.emit('request',request);
   await browser.inspect();
-  assert.deepEqual(attempts,[sso]);
+  assert.deepEqual(attempts,[entry]);
+  assert.deepEqual(clicks,[]);
   page.emit('requestfinished',request);
   await browser.inspect();
   await browser.inspect();
-  assert.deepEqual(attempts,[sso,list]);
+  assert.deepEqual(attempts,[entry]);
+  assert.deepEqual(clicks,['#workorder']);
   assert.equal(browser.state(),'LOGIN_REQUIRED');
   assert.ok(events.some(e=>e.phase==='HANDOFF_REJECTED'));
   await browser.openLogin();
   accept=true;
-  current=portal;
+  current=landing;
   await browser.inspect();
   await browser.inspect();
   assert.equal(browser.state(),'READY');
@@ -287,7 +292,8 @@ test('BIMA waits through OTP and redirects before WFM handoff and recovers only 
   current=wfmLogin;
   await browser.inspect();
   assert.equal(browser.state(),'LOGIN_REQUIRED');
-  assert.deepEqual(attempts,[sso,list,sso,list,sso]);
+  assert.deepEqual(clicks,['#workorder','#workorder']);
+  assert.deepEqual(attempts,[entry,entry,entry]);
   await browser.close();
 });
 

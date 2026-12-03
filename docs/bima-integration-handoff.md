@@ -4,7 +4,7 @@ BIMA menyediakan nomor dan status WO untuk PROSES CEK TIAL. Integrasi memakai ha
 
 ## Arsitektur
 
-- `src/bima/runner.js` menjalankan loop serial dan heartbeat melalui API loopback versi 1. Chrome hidup dalam persistent context headed dengan sandbox aktif pada sesi Windows operator. Startup membuka InserA SSO. Selama autentikasi, runner menunggu navigasi halaman utama dan kontrol login/MFA selesai tanpa mengubah halaman. Runner membuka Workorder List sekali setelah halaman akhir yang dikonfigurasi atau workspace WFM selesai dimuat dan kontrol landing terlihat. Landing portal hanya mengizinkan satu handoff. Sesi WFM baru terkonfirmasi saat kontrol Workorder List siap. Jika handoff ditolak, status tetap **PERLU LOGIN ULANG** tanpa otomatis memulai ulang autentikasi. Jika sesi WFM yang sebelumnya siap hilang, runner memulai pemulihan InserA SSO. Profil menyimpan sesi secara lokal.
+- `src/bima/runner.js` menjalankan loop serial dan heartbeat melalui API loopback versi 1. Chrome hidup dalam persistent context headed dengan sandbox aktif pada sesi Windows operator. Startup, perintah login, dan pemulihan sesi membuka `https://bima.telkom.co.id/` dan mengikuti redirect bawaan portal. Selama autentikasi, runner menunggu navigasi dan kontrol login/MFA selesai. Setelah **Welcome to New WFM** tampil pada origin portal BIMA atau WFM, runner mengeklik **WORKORDER** satu kali. Sinkronisasi dimulai setelah Workorder List dan kontrol pencarian siap. Jika handoff ditolak, status tetap **PERLU LOGIN ULANG** tanpa otomatis memulai ulang autentikasi. Profil menyimpan sesi secara lokal.
 - `createBrowser().search()` mengisi filter dan memakai tombol pencarian atau halaman berikutnya pada UI. Intersepsi membatasi endpoint pencarian ke satu POST yang cocok dengan batch dan nomor halaman yang sedang diharapkan. Payload dari UI diteruskan apa adanya. Request otomatis ke endpoint ini diblokir, termasuk saat cakupan kosong. Default filter dan sort diperiksa konsisten antarhalaman pada batch yang sama. Batch maksimum 23 kunci, halaman berisi hingga 10 WO, dan jeda antarpencarian minimal 1,5 detik.
 - `src/bima/contract.js` memuat `lookupKey()`, `windowFor()`, dan `collect()`. Pencocokan persis memakai `c_channelid_tsel`. Kunci polos DGPS/LP/FMC ditrim tanpa mengubah nilai asli. Bentuk bersuffix berstatus **Format belum didukung**. Banyak order dapat berbagi satu kunci dan satu kunci dapat memiliki banyak WO.
 - `src/bima/coordinator.js` membatasi satu runner dan satu siklus pada proses Web aktif, dengan heartbeat kedaluwarsa 25 detik, batas siklus delapan menit, dan pemutusan saat jendela WIB berakhir. Web restart membatalkan lease yang sedang berjalan. Jadwal, waktu sukses terakhir, metrik, dan pembatasan 429 tersimpan di MySQL. Perintah manual menunggu poll runner dan hilang bila Web restart. Jendela harian bawaan 07.30–22.00 WIB, dengan interval 10 menit. Interval dapat diatur 1–240 menit dengan jam mulai sebelum jam berhenti pada hari yang sama.
@@ -18,7 +18,7 @@ BIMA menyediakan nomor dan status WO untuk PROSES CEK TIAL. Integrasi memakai ha
 1. Gunakan instance staging terisolasi. Pasang dan verifikasi validator grants Web yang mengenali tabel BIMA sebelum memberi hak baru pada identitas pool. Gunakan prosedur overlay yang sudah tercatat di [Deployment Status](DEPLOYMENT-STATUS.md) jika updater memerlukan pin validator yang sudah cocok.
 2. Tinjau [migrasi 026](../database/manual/026_hdwork2_bima.sql) dan [grants BIMA](../database/manual/hdwork2-bima-grants.review.sql). Verifikasi identitas schema dan akun staging. Terapkan SQL hanya di staging terlebih dahulu, melalui proses review migrasi yang berlaku. `hd2_bima_state` menyimpan satu baris konfigurasi dan metadata. `hd2_bima_snapshot` menyimpan satu array WO berisi pasangan unik nomor/status/tanggal per kunci, termasuk array kosong untuk hasil sah.
 3. Di konfigurasi Web yang diproteksi, siapkan `HDWORK2_BIMA_ENABLED=true` dan `HDWORK2_BIMA_RUNNER_TOKEN` berupa 32 byte acak dalam heksadesimal huruf kecil. Simpan nilai yang sama di konfigurasi privat runner. Web harus mengaktifkan sesi V2, operasi dan pool baca/tulis yang telah disetujui. Flag tetap mati untuk rollout awal sampai staging lulus.
-4. Setelah Web siap, SUPER_ADMIN mengelola jadwal dan status dari **Pengelolaan → Integrasi BIMA**. Tombol login membuka SSO di PC kantor. Aktifkan integrasi setelah operator dan runner tersedia. Status berubah menjadi offline setelah heartbeat hilang.
+4. Setelah Web siap, SUPER_ADMIN mengelola jadwal dan status dari **Pengelolaan → Integrasi BIMA**. Tombol login membuka portal BIMA di PC kantor. Aktifkan integrasi setelah operator dan runner tersedia. Status berubah menjadi offline setelah heartbeat hilang.
 
 ## Runner Windows
 
@@ -31,12 +31,12 @@ Buat direktori privat akun operator dengan ACL terbatas di luar checkout. Buat d
   "apiUrl": "http://127.0.0.1:3090/",
   "runnerToken": "<token loopback privat>",
   "profile": "C:\\Users\\OPERATOR\\AppData\\Local\\HDWork2-BIMA\\chrome-profile",
-  "ssoUrl": "https://insera-sso.telkom.co.id/jw/web/login",
-  "landingUrl": "https://<host-landing>/<jalur-pascalogin-yang-terkonfirmasi>",
+  "entryUrl": "https://bima.telkom.co.id/",
   "workorderUrl": "https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist",
   "searchUrl": "https://<host-wfm>/<endpoint-POST-pencarian>",
   "selectors": {
-    "landingReady": "<indikator landing setelah MFA>",
+    "landingReady": "text=\"Welcome to New WFM\"",
+    "workorderOpen": "text=\"WORKORDER\"",
     "loginRequired": "<indikator login pada SSO dan WFM>",
     "searchInput": "<input filter SC order>",
     "searchSubmit": "<tombol pencarian>",
@@ -51,7 +51,7 @@ Jalankan sekali dari sesi operator, dengan path JSON privat sebagai argumen. Skr
 .\scripts\install-bima-runner.ps1 -ConfigPath 'C:\Users\OPERATOR\AppData\Local\HDWork2-BIMA\runner.json'
 ```
 
-Jaga direktori privat dan profil di bawah akun operator yang sama. Perbarui token Web dan runner bersama saat rotasi. Password dan OTP dimasukkan manual di SSO.
+Ganti `ssoUrl` dan `landingUrl` dari konfigurasi runner lama dengan `entryUrl` serta tambahkan kedua selector landing di atas sebelum memulai runner versi baru. Jaga direktori privat dan profil di bawah akun operator yang sama. Perbarui token Web dan runner bersama saat rotasi. Password dan OTP dimasukkan manual setelah portal mengarahkan operator ke halaman login.
 
 Log `bima-auth` mencatat fase serta label route SSO, WFM, atau redirect lainnya. Route WFM di namespace Workorder memakai pathname yang lolos pola terbatas. Query, fragmen, payload, header, dan nilai form dikeluarkan dari log.
 

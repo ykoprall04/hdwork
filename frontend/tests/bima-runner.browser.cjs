@@ -30,11 +30,12 @@ test('persistent browser gates UI requests, resumes after manual login, and reco
       return res.end(JSON.stringify({workorders:validRows.slice(offset,offset+10),recordsTotal:11,recordsFiltered:11,totalPages:2}));
     }
     res.setHeader('Content-Type','text/html');
+    if (req.url === '/') { res.writeHead(302,{Location:'/sso'}); return res.end(); }
     if (req.url === '/sso') return res.end('<form id="login" action="/simulate-operator"><button>Operator login fixture</button></form>');
     if (req.url.startsWith('/simulate-operator')) {
       signedIn = true; res.writeHead(302,{Location:'/landing'}); return res.end();
     }
-    if (req.url === '/landing') return res.end('<main id="ready">WFM fixture</main>');
+    if (req.url === '/landing') return res.end('<main id="ready">Welcome to New WFM <a id="open-workorders" href="/workorders">WORKORDER</a></main>');
     if (req.url === '/workorders' && !signedIn) return res.end('<form id="login"><input type="password"></form>');
     if (req.url === '/workorders') return res.end(`
       <input id="sc"><button id="search">Search</button><button id="next">Next</button>
@@ -54,8 +55,8 @@ test('persistent browser gates UI requests, resumes after manual login, and reco
   t.after(async()=>{await owner?.close(); server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); await rm(profile,{recursive:true,force:true});});
   const base='http://127.0.0.1:'+server.address().port;
   const config={
-    list:new URL('/workorders',base), landing:new URL('/landing',base), sso:new URL('/sso',base), search:new URL('/search',base),
-    selectors:{landingReady:'#ready',loginRequired:'#login',searchInput:'#sc',searchSubmit:'#search',nextPage:'#next'}
+    entry:new URL('/',base), list:new URL('/workorders',base), sso:new URL('/sso',base), search:new URL('/search',base),
+    selectors:{landingReady:'#ready',workorderOpen:'#open-workorders',loginRequired:'#login',searchInput:'#sc',searchSubmit:'#search',nextPage:'#next'}
   };
   const launcher={async launchPersistentContext(directory,options) {
     assert.equal(options.headless,false);
@@ -71,6 +72,10 @@ test('persistent browser gates UI requests, resumes after manual login, and reco
   assert.equal(new URL(owner.pages()[0].url()).pathname,'/sso');
   await owner.pages()[0].getByRole('button',{name:'Operator login fixture'}).click();
   await owner.pages()[0].waitForURL('**/landing');
+  await owner.pages()[0].waitForLoadState('load');
+  await browser.inspect();
+  await owner.pages()[0].waitForURL('**/workorders');
+  await owner.pages()[0].waitForLoadState('load');
   await browser.inspect();
   assert.equal(browser.state(),'READY');
   assert.equal(owner.pages().length,1);
