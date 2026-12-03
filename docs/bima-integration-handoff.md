@@ -55,6 +55,8 @@ Ganti `ssoUrl` dan `landingUrl` dari konfigurasi runner lama dengan `entryUrl` s
 
 Log `bima-auth` mencatat fase serta label route SSO, WFM, atau redirect lainnya. Route WFM di namespace Workorder memakai pathname yang lolos pola terbatas. Query, fragmen, payload, header, dan nilai form dikeluarkan dari log.
 
+Validasi live Windows staging mengikuti redirect portal BIMA melalui InserA hingga WFM `/jw/web/userview/new_wfm/v/_/welcome`. Runner mengenali **Welcome to New WFM**, mengeklik **WORKORDER**, dan membaca dua WO untuk dua identifier berizin dalam satu request. Kedua hasil tersimpan di MySQL staging dan tampil di PROSES CEK, termasuk order ESKALASI. Jalur pemulihan setelah sesi live kedaluwarsa dan operasi ketika Windows terkunci masih perlu diverifikasi terpisah.
+
 ## Penerimaan staging lokal dengan Codex CLI
 
 1. Gunakan database staging dan fixture TIAL yang disetujui. Verifikasi profil dan task hanya dimiliki satu runner. Uji login manual/MFA dan navigasi otomatis ke Workorder List. Cocokkan selector dengan bukti discovery dan pastikan request awal otomatis yang diblokir tetap memungkinkan UI membuka kontrol pencarian.
