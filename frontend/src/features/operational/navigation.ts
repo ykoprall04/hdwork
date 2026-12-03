@@ -1,4 +1,4 @@
-import { ChartNoAxesCombined, LayoutGrid, MessagesSquare, Send, ShieldCheck, Users } from 'lucide-react';
+import { ChartNoAxesCombined, LayoutGrid, MessagesSquare, Send, Settings2, ShieldCheck, Users } from 'lucide-react';
 import type { User } from '@/contexts/auth-context';
 import { canOpenWorkspace, visibleWorkspaces } from '../workflow/workspace-access';
 import { workspaces } from './workspaces';
@@ -20,6 +20,7 @@ export function operationalNavigation(user: User, cookie: boolean, operations: b
       ...(operations ? [{ to: '/recap', label: 'Dashboard Rekap', icon: ChartNoAxesCombined }] : []),
     ] },
     { label: 'Pengelolaan', items: [
+      ...(cookie && operations && user.role==='SUPER_ADMIN' && user.bimaIntegration === true ? [{to:'/admin/bima',label:'Integrasi BIMA',icon:Settings2}] : []),
       ...(cookie && operations && user.role==='SUPER_ADMIN' ? [{to:'/admin/courier',label:'Pengelolaan Courier',icon:Send}] : []),
       ...(cookie && operations && ['ADMIN','SUPER_ADMIN'].includes(user.role) ? [{to:'/admin/vlan',label:'Manajemen VLAN',icon:LayoutGrid}] : []),
       ...(cookie && operator ? [{ to: '/admin/system', label: 'Monitoring Sistem', icon: ShieldCheck }] : []),
@@ -34,7 +35,7 @@ export function pageContext(path: string) {
   const pages: Record<string, string> = {
     '/jobs': 'Pilih pekerjaan', '/check-in': 'Check-in', '/recap': 'Dashboard Rekap',
     '/change-password': 'Ganti Password', '/admin/system': 'Monitoring Sistem', '/admin/users': 'Manajemen Pengguna',
-    '/admin/courier': 'Pengelolaan Courier', '/admin/vlan': 'Manajemen VLAN', '/admin': 'Manajemen Pengguna', '/b2c/staging': 'Staging B2C',
+    '/admin/bima': 'Integrasi BIMA', '/admin/courier': 'Pengelolaan Courier', '/admin/vlan': 'Manajemen VLAN', '/admin': 'Manajemen Pengguna', '/b2c/staging': 'Staging B2C',
   };
   if (pages[path]) return { label: pages[path], parent: null };
   const area = workspaces.find(area => path === `/work/${area}` || path.startsWith(`/work/${area}/`));

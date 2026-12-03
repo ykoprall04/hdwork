@@ -11,6 +11,10 @@ function createApiOnlyApp(env = process.env,{readinessCheck}={}) {
   const app = express();
   const readiness=require('./config/readiness-probe').create({check:readinessCheck||(()=>require('./config/local-database-check').checkRuntimeDatabases())});
   app.disable('x-powered-by');
+  const bima = require('./bima/routes');
+  const bimaService = bima.capable(env) ? bima.service() : null;
+  // This path is outside the Web HTTPS proxy's /api/ allowlist.
+  if (bimaService) app.use('/internal/bima', bima.runnerRoutes(bimaService, env));
   if(env.HDWORK2_EDGE_AUTH_MODE==='application-session')app.use(require('./middlewares/application-session-boundary').applicationSessionBoundary);
   app.use(cors(corsOptions(env)));
   // The local launcher defaults to observation until production writes are approved.
@@ -33,6 +37,8 @@ function createApiOnlyApp(env = process.env,{readinessCheck}={}) {
   }
   if(env.HDWORK2_AUTH_V2 === 'true') app.use('/api/admin/users', createRateLimit({limit:60,windowMs:60000}),require('./access/admin-routes'));
   app.use('/api/b2c-staging/orders', createRateLimit({ limit: 120, windowMs: 60_000 }), (env.HDWORK2_AUTH_V2 === 'true' ? (_req,res)=>res.status(503).json({success:false,message:'Staging tidak tersedia pada mode sesi baru'}) : require('./routes/b2c-staging.routes')));
+  if (bimaService) app.use('/api/operations/bima', createRateLimit({limit:60,windowMs:60000}),
+    bima.adminRoutes(bimaService, require('./access/http'), env));
   if(env.HDWORK2_OPERATIONS_ENABLED==='true')app.use('/api/operations',createRateLimit({limit:240,windowMs:60000}),require('./operations/routes'));
   app.use('/api/b2c/orders', createRateLimit({ limit: 120, windowMs: 60_000 }), require('./b2c-read/routes'));
   app.use((_req, res) => res.status(404).json({ success: false, message: 'Endpoint tidak tersedia pada API-only' }));

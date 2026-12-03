@@ -1,3 +1,4 @@
+import {BimaValue} from './BimaCell';
 import {useEffect,useId,useRef,useState, type CSSProperties,type MouseEvent} from 'react';
 import WorkPaneSplitter from './WorkPaneSplitter';
 import OrderWorkPanel from './OrderWorkPanel';
@@ -47,8 +48,14 @@ export default function WorkList(){
  useEffect(()=>()=>clearTimeout(privateClick.current),[processWorkspaceVisible]);
  const incoming=useIncoming(String(user?.id),area,import.meta.env.VITE_HDWORK2_LIVE_CHAT==='true'&&user?.username!=='trial_yanto'&&tab==='process',compactWorkflow);
  const processLayout=compactWorkflow&&tab==='process';
+ const showBima=processLayout&&area==='TIAL'&&(!command||command==='order')&&data?.capabilities?.bima===true;
+ useEffect(()=>{
+  if(!showBima)return;
+  const timer=setInterval(()=>{if(!document.hidden)void refresh();},30_000);
+  return ()=>clearInterval(timer);
+ },[showBima,refresh]);
  const noteColumn=processLayout?'Catatan':'CATATAN HD';
- const columns=processLayout?['Identifier Order','Keterangan','Kategori','Durasi']
+ const columns=processLayout?['Identifier Order','Keterangan',...(showBima?['BIMA']:[]),'Kategori','Durasi']
   :tab==='process'?(mine?['Identifier Order','Kategori','Durasi']:['Identifier Order','Kategori','Petugas','Durasi','Aksi'])
   :['Identifier order','Kategori','Status','Petugas','Waktu masuk',incomingLayout?'Aksi':'Pengerjaan'];
  const [,setOpenedRevision]=useState(0);
@@ -213,6 +220,7 @@ export default function WorkList(){
  </td>
  {processLayout&&<td data-label="Keterangan" data-empty={!purpose||undefined} className="p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{purpose||'—'}</td>}
 
+ {showBima&&<td data-label="BIMA" className="p-2 align-top text-[11px] leading-tight"><BimaValue snapshot={order.bima}/></td>}
  {tab==='process'?<><td data-label="Kategori" className="p-2 text-xs">{processLayout?commandBadge(order.command):<>{order.module}<span className="block text-muted-foreground">/{order.command}</span></>}</td>{!processLayout&&!mine&&<td data-label="Petugas" className="p-2 text-xs">{order.ownerName||'Belum PICK'}</td>}<td data-label="Durasi" className="p-2 text-xs tabular-nums"><WorkTimer order={order} now={now} accent={processLayout}/></td>{!processLayout&&!mine&&<td data-label="Aksi" className="p-2"><Actions key={`${user?.id}:${order.id}`} compact takeoverOnly order={order} refresh={refresh}/></td>}</>:<><td data-label="Kategori" className="p-3 text-xs">
  {incomingLayout?<div className="op-incoming-line">{commandBadge(order.command)}</div>:<>{order.module}<span className="block text-muted-foreground">/{order.command}</span></>}
  </td>

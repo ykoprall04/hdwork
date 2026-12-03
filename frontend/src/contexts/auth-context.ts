@@ -1,6 +1,7 @@
 import { createContext } from "react";
 export type User = {
   modules?: string[]
+  bimaIntegration?: boolean
   id: number
   name: string
   username: string
