@@ -16,7 +16,8 @@ class BimaError extends Error {
 function lookupKey(raw) {
   if (typeof raw !== 'string') return null;
   const key = raw.trim();
-  return /^(?:DGPS|LP|FMC)[0-9]+$/.test(key) && key.length <= 100 ? key : null;
+  if (/^(?:DGPS|LP|FMC)[0-9]+$/.test(key) && key.length <= 100) return key;
+  return /^(DGPS[0-9]{21})-AOi[0-9][0-9a-f]{21}$/.exec(key)?.[1] ?? null;
 }
 
 function minutes(value) {

@@ -104,13 +104,13 @@ test('bulk attachment only enriches scoped returned orders and distinguishes emp
   assert.deepEqual(data.map(row=>row.bima?.stale),[true,true,true,false,false,undefined,undefined]);
 });
 
-function scenario() {
+function scenario(scope = {orders:2,keys:[keys[0]]}) {
   let now = Date.parse('2026-12-03T07:30:00+07:00'), snapshot='last good';
   const id = randomUUID();
   const state = {config,completedAt:null,failure:null,retryAt:0};
   const store = {
     state:async()=>state,
-    scope:async()=>({orders:2,keys:[keys[0]]}),
+    scope:async()=>scope,
     configure:async next=>{state.config=next;},
     fail:async (code,failedAt,retryAt)=>{Object.assign(state,{failure:code,failedAt,retryAt});},
     publish:async (coverage,metrics,completedAt,allowed)=>{
@@ -125,6 +125,65 @@ function scenario() {
     poll:(status='READY',cycleId)=>coordinator.poll({runnerId:id,state:status,cycleId}),
     finish:(job,result)=>coordinator.finish({runnerId:id,cycleId:job.id,...result})};
 }
+
+test('zero valid identifiers skips without leasing or publishing and distinguishes it from a real empty result',async () => {
+  const scope={orders:1,keys:[]};
+  const s=scenario(scope);
+  const oldAt=s.clock()-900_000;
+  const oldMetrics={requests:1,totalWO:1};
+  Object.assign(s.state,{completedAt:oldAt,metrics:oldMetrics});
+  assert.deepEqual(await s.poll(),{active:true,end:windowFor(config,s.clock()).end});
+  const status=await s.coordinator.status();
+  assert.equal(status.state,'NO_VALID_IDENTIFIERS');
+  assert.equal(status.skippedAt,s.clock());
+  assert.equal(status.completedAt,oldAt);
+  assert.deepEqual(status.metrics,oldMetrics);
+  assert.equal(status.canSync,false);
+  assert.equal(s.snapshot(),'last good');
+  await assert.rejects(s.coordinator.request('sync'),{statusCode:409});
+  scope.keys=[keys[0]];
+  assert.equal((await s.coordinator.status()).canSync,true);
+  await s.coordinator.request('sync');
+  const {job}=await s.poll();
+  await s.finish(job,{result:{coverage:{[keys[0]]:[]},requests:1}});
+  const recovered=await s.coordinator.status();
+  assert.equal(recovered.metrics.requests,1);
+  assert.equal(recovered.metrics.missing,1);
+  assert.equal(recovered.skippedAt,null);
+});
+
+test('legacy zero-request publications are displayed as skipped and never as a successful sync',async () => {
+  const s=scenario({orders:1,keys:[]});
+  const prior=s.clock()-1_000;
+  Object.assign(s.state,{completedAt:prior,metrics:{requests:0,totalWO:0}});
+  const status=await s.coordinator.status();
+  assert.equal(status.completedAt,null);
+  assert.equal(status.metrics,null);
+  assert.equal(status.skippedAt,prior);
+});
+
+test('verified DGPS AOi shape shares the bare lookup key without changing the stored identifier',async () => {
+  const key='DGPS'+'0'.repeat(20)+'1';
+  const suffix='-AOi0'+'a'.repeat(21);
+  const raw=key+suffix;
+  for (const other of ['LP'+key.slice(4)+suffix,'FMC'+key.slice(4)+suffix,
+    key+suffix.toUpperCase(),key+suffix+'x',key+suffix.slice(0,-1),key+'-AOiABC']) {
+    assert.equal(lookupKey(other),null);
+  }
+  assert.equal(lookupKey(' '+raw+' '),key);
+  const store=createStore({readPool:()=>({execute:async()=>[[{sc_in:raw},{sc_in:key}]]})});
+  assert.deepEqual(await store.scope(),{orders:2,keys:[key]});
+  const row={...acceptedRow,sc_in:raw};
+  const data=[{scIn:raw}];
+  const pool={execute:async (_sql,params)=>{
+    assert.deepEqual(params,[key]);
+    return [[{lookup_key:key,workorders:[{number:'WO1',status:'COMPWORK'}],completed_ms:1000,settings:config}]];
+  }};
+  await attachSnapshot(pool,[row],data,1000);
+  assert.equal(row.sc_in,raw);
+  assert.equal(data[0].scIn,raw);
+  assert.deepEqual(data[0].bima.workorders,[{number:'WO1',status:'COMPWORK'}]);
+});
 
 test('WIB boundaries, overlap, midnight and invalid settings',async () => {
   assert.equal(windowFor(config,Date.parse('2026-12-03T00:29:59Z')).active,false);
