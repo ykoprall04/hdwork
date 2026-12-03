@@ -158,10 +158,11 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
     return complete && current.url() === url && !requests?.size;
   }
 
-  async function wfmLanding(current) {
+  async function landingReady(current) {
     const url = new URL(current.url());
-    if (url.origin !== config.list.origin || isWfmLogin(url.href) || matchesLocation(url.href,config.list)) return false;
-    if (!(matchesLocation(url.href,config.landing) || url.pathname.startsWith('/jw/web/userview/new_wfm/'))) return false;
+    if (matchesLocation(url.href,config.sso) || isWfmLogin(url.href) || matchesLocation(url.href,config.list)) return false;
+    const inWfmWorkspace = url.origin === config.list.origin && url.pathname.startsWith('/jw/web/userview/new_wfm/');
+    if (!matchesLocation(url.href,config.landing) && !inWfmWorkspace) return false;
     if (await current.locator(config.selectors.loginRequired).first().isVisible() ||
         await current.locator(otpControl).first().isVisible()) return false;
     return current.locator(config.selectors.landingReady).first().isVisible();
@@ -229,7 +230,7 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
   async function inspect() {
     if (navigationDenial) throw navigationDenial;
     if (phase === 'AUTHENTICATING' && authPopup && !authPopup.isClosed()) {
-      if (!await settled(authPopup) || !(await controlsReady(authPopup) || await wfmLanding(authPopup))) return;
+      if (!await settled(authPopup) || !(await controlsReady(authPopup) || await landingReady(authPopup))) return;
       const prior = page;
       track(authPopup);
       authPopup = null;
@@ -242,8 +243,8 @@ function createBrowser(chromium, profile, config, clock = Date.now, trace = () =
       state = 'READY';
       setPhase('READY','workorder-controls-ready');
     } else if (phase === 'AUTHENTICATING') {
-      // A portal, federated callback or login URL in the chain is not a WFM session.
-      if (await wfmLanding(current) && await settled(current) && current.url() === url) await openList();
+      // Only the configured final landing or a ready WFM workspace earns one handoff.
+      if (await landingReady(current) && await settled(current) && current.url() === url) await openList();
     } else if (phase === 'VERIFYING_WFM') {
       if (await needsLogin()) rejectHandoff();
       else if (clock() >= controlsDeadline) rejectHandoff();

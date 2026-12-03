@@ -249,7 +249,11 @@ test('BIMA waits through OTP and redirects before WFM handoff and recovers only 
   await browser.open();
   assert.deepEqual(attempts,[sso]);
   await browser.openLogin();
+  current='https://other.example/callback?code=private-test';
+  complete=true;
+  await browser.inspect();
   current=portal;
+  complete=false;
   await browser.inspect();
   current=wfmLogin;
   await browser.inspect();
@@ -272,7 +276,7 @@ test('BIMA waits through OTP and redirects before WFM handoff and recovers only 
   assert.ok(events.some(e=>e.phase==='HANDOFF_REJECTED'));
   await browser.openLogin();
   accept=true;
-  current=landing;
+  current=portal;
   await browser.inspect();
   await browser.inspect();
   assert.equal(browser.state(),'READY');
