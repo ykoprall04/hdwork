@@ -36,7 +36,7 @@ function rateLimitUntil(value, now) {
 
 function createBrowser(chromium, profile, config, clock = Date.now) {
   let context, page, authPopup, state = 'CLOSED', lastRequest = -Infinity;
-  let requestDefaults, pendingSearch, controlsDeadline = 0;
+  let requestDefaults, pendingSearch, navigationDenial, controlsDeadline = 0;
 
   function track(pageToKeep) {
     page = pageToKeep;
@@ -49,7 +49,17 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
   }
 
   async function navigate(url) {
-    const response = await workingPage().goto(url.href, {waitUntil: 'domcontentloaded', timeout: UI_TIMEOUT});
+    if (navigationDenial) throw navigationDenial;
+    let response;
+    try {
+      response = await workingPage().goto(url.href, {waitUntil: 'domcontentloaded', timeout: UI_TIMEOUT});
+    } catch (error) {
+      throw navigationDenial || error;
+    }
+    if (navigationDenial || response?.status() === 403) throw navigationDenial || new BimaError('ACCESS_DENIED');
+    if (response?.status() === 429) {
+      throw new BimaError('RATE_LIMITED', rateLimitUntil(await response.headerValue('retry-after'), clock()));
+    }
     controlsDeadline = clock() + UI_TIMEOUT;
     return response;
   }
@@ -108,6 +118,17 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
     });
     if (!allowed()) { await owner.close(); state = 'CLOSED'; return; }
     context = owner;
+    owner.on('response', response => {
+      if (owner !== context || response.status() !== 403) return;
+      const request = response.request();
+      if (!request.isNavigationRequest()) return;
+      try {
+        const frame = request.frame();
+        if (frame !== frame.page().mainFrame()) return;
+        navigationDenial = new BimaError('ACCESS_DENIED');
+        pendingSearch?.reject(navigationDenial);
+      } catch { /* Navigation without an associated frame is checked by goto. */ }
+    });
     await owner.route(url => url.href === config.search.href, gateSearch);
     track(owner.pages()[0] || await owner.newPage());
     for (const extra of owner.pages().slice(1)) await extra.close();
@@ -142,6 +163,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
   }
 
   async function inspect() {
+    if (navigationDenial) throw navigationDenial;
     if (state === 'LOGIN_REQUIRED' && page?.isClosed() && authPopup) return;
     const current = workingPage();
     if (await controlsReady()) {
@@ -160,6 +182,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
   }
 
   async function search(batch, number, signal, allowed = () => true) {
+    if (navigationDenial) throw navigationDenial;
     if (!allowed()) throw new BimaError('CYCLE_TIMEOUT');
     const current = workingPage();
     if (!await controlsReady()) throw new BimaError(await needsLogin() ? 'LOGIN_REQUIRED' : 'CONTROL_UNAVAILABLE');
@@ -181,6 +204,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
         current.locator(selector).click({timeout: UI_TIMEOUT})
       ])]);
     } catch (error) {
+      if (navigationDenial) throw navigationDenial;
       if (!current.isClosed() && await needsLogin()) throw new BimaError('LOGIN_REQUIRED');
       if (error instanceof BimaError) throw error;
       throw new BimaError(current.isClosed() ? 'BROWSER_FAILED' : 'SEARCH_TIMEOUT');
@@ -189,6 +213,7 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
       lastRequest = clock();
     }
     signal?.throwIfAborted();
+    if (navigationDenial) throw navigationDenial;
     const status = response.status();
     if (status === 429) throw new BimaError('RATE_LIMITED',rateLimitUntil((await response.allHeaders())['retry-after'],clock()));
     if (status === 403) throw new BimaError('ACCESS_DENIED');
@@ -199,17 +224,21 @@ function createBrowser(chromium, profile, config, clock = Date.now) {
     }
     if (!response.ok()) throw new BimaError('UPSTREAM_HTTP');
     if (!headers['content-type']?.includes('application/json')) throw new BimaError('UPSTREAM_HTML');
-    try { return await response.json(); } catch { throw new BimaError('UPSTREAM_APPLICATION'); }
+    let data;
+    try { data = await response.json(); } catch { throw new BimaError('UPSTREAM_APPLICATION'); }
+    if (['ACCESS_DENIED', 403, '403'].includes(data?.code)) throw new BimaError('ACCESS_DENIED');
+    return data;
   }
 
   async function close() {
     const owner = context;
     context = page = authPopup = null;
+    navigationDenial = null;
     state = 'CLOSED';
     if (owner) await owner.close();
   }
 
-  return {open, inspect, openLogin, search, close, state: () => state};
+  return {open, inspect, openLogin, search, close, state: () => navigationDenial?.code || state};
 }
 
 module.exports = {createBrowser, browserConfig, rateLimitUntil};

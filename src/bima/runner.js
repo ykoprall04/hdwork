@@ -12,6 +12,7 @@ const MAX_RECOVERY_MS = 120_000;
 
 function createRunner({api, browser, clock = Date.now, runnerId = randomUUID(), pause = delay}) {
   let state = 'CLOSED', deadlineTimer, operation, activeJob, recoveryAt = 0, failures = 0;
+  let accessDenied = false;
   let closing = Promise.resolve(), stopped = false, generation = 0;
 
   function closeBrowser() {
@@ -40,9 +41,19 @@ function createRunner({api, browser, clock = Date.now, runnerId = randomUUID(), 
         if (attempt !== generation) { await closeBrowser(); return; }
         state = browser.state();
         if (state === 'READY' || state === 'LOGIN_REQUIRED') failures = 0;
-      } catch {
+      } catch (error) {
         await closeBrowser();
+        if (error instanceof BimaError && error.code === 'ACCESS_DENIED') {
+          accessDenied = true;
+          state = 'ACCESS_DENIED';
+          return;
+        }
         if (attempt !== generation) return;
+        if (error instanceof BimaError && error.code === 'RATE_LIMITED') {
+          state = 'RATE_LIMITED';
+          recoveryAt = error.retryAt;
+          return;
+        }
         state = 'BROWSER_FAILED';
         recoveryAt = clock() + Math.min(MAX_RECOVERY_MS, 15_000 * 2 ** Math.min(++failures, 3));
       } finally {
@@ -66,16 +77,28 @@ function createRunner({api, browser, clock = Date.now, runnerId = randomUUID(), 
         outcome = {result: await collect(job.keys,
           (batch,page,signal) => browser.search(batch,page,signal,allowed), controller.signal)};
       } catch (error) {
-        if (controller.signal.aborted) return;
         const code = error instanceof BimaError ? error.code : 'BROWSER_FAILED';
+        if (code === 'ACCESS_DENIED') accessDenied = true;
+        if (controller.signal.aborted) return;
         outcome = {failure: code, retryAt: error instanceof BimaError ? error.retryAt : 0};
       }
       if (controller.signal.aborted || clock() >= job.deadline) return;
+      if (outcome.failure === 'ACCESS_DENIED') accessDenied = true;
       await api('finish',{runnerId,cycleId:job.id,...outcome});
+      if (outcome.failure === 'ACCESS_DENIED') {
+        await closeBrowser();
+        accessDenied = false;
+      }
       if (!controller.signal.aborted && clock() < job.deadline && outcome.failure === 'LOGIN_REQUIRED') await browser.openLogin();
       state = browser.state();
-    })().catch(async () => {
+    })().catch(async error => {
       await closeBrowser();
+      if (error instanceof BimaError && error.code === 'ACCESS_DENIED') accessDenied = true;
+      if (error instanceof BimaError && error.code === 'RATE_LIMITED') {
+        state = 'RATE_LIMITED';
+        recoveryAt = error.retryAt;
+        return;
+      }
       state = 'BROWSER_FAILED';
       recoveryAt = clock() + 30_000;
     }).finally(() => {
@@ -86,7 +109,19 @@ function createRunner({api, browser, clock = Date.now, runnerId = randomUUID(), 
   }
 
   async function tick() {
-    const reply = await api('poll',{runnerId,state:operation && !activeJob ? 'STARTING' : state,cycleId:activeJob?.job.id});
+    if (browser.state() === 'ACCESS_DENIED') accessDenied = true;
+    if (browser.state() === 'BROWSER_FAILED' && state === 'READY') {
+      state = 'BROWSER_FAILED';
+      recoveryAt = clock() + 30_000;
+    }
+    const reported = accessDenied ? 'ACCESS_DENIED' : operation && !activeJob ? 'STARTING' : state;
+    const reply = await api('poll',{runnerId,state:reported,cycleId:activeJob?.job.id,
+      ...(reported === 'RATE_LIMITED' ? {retryAt:recoveryAt} : {})});
+    if (reply?.accessPaused) accessDenied = false;
+    if (accessDenied) {
+      cancel();
+      return;
+    }
     if (!reply?.active || stopped || clock() >= reply.end) {
       cancel();
       return;

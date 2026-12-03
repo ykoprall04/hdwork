@@ -37,7 +37,7 @@ function createStore({readPool, writePool}) {
           await connection.execute('INSERT INTO hd2_bima_snapshot (lookup_key,workorders) VALUES ' + batch.map(()=> '(?,?)').join(','),
             batch.flatMap(([key, orders]) => [key, JSON.stringify(orders)]));
         }
-        await connection.execute('UPDATE hd2_bima_state SET completed_ms=?,metrics=?,retry_ms=0 WHERE id=1',
+        await connection.execute('UPDATE hd2_bima_state SET completed_ms=?,metrics=?,failure_code=NULL,failure_ms=NULL,retry_ms=0 WHERE id=1',
           [now, JSON.stringify(metrics)]);
         if (!allowed()) throw new Error('BIMA_WINDOW_CLOSED');
         await connection.commit();

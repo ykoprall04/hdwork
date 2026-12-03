@@ -6,6 +6,8 @@ const {randomUUID} = require('node:crypto');
 const {collect,lookupKey,settings,windowFor,SCOPE,DEFAULT_SETTINGS} = require('../src/bima/contract');
 const {createStore,attachSnapshot,eligible} = require('../src/bima/store');
 const {createCoordinator} = require('../src/bima/coordinator');
+const {createBrowser} = require('../src/bima/browser');
+const {EventEmitter} = require('node:events');
 const {authorizeRunner,adminRoutes,runnerRoutes} = require('../src/bima/routes');
 const {createApiOnlyApp} = require('../src/api-only-app');
 
@@ -106,7 +108,7 @@ function scenario() {
   let now = Date.parse('2026-12-03T07:30:00+07:00'), snapshot='last good';
   const id = randomUUID();
   const state = {config,completedAt:null,failure:null,retryAt:0};
-  const coordinator = createCoordinator({
+  const store = {
     state:async()=>state,
     scope:async()=>({orders:2,keys:[keys[0]]}),
     configure:async next=>{state.config=next;},
@@ -114,10 +116,11 @@ function scenario() {
     publish:async (coverage,metrics,completedAt,allowed)=>{
       assert.equal(allowed(),true);
       snapshot=coverage;
-      Object.assign(state,{metrics,completedAt,retryAt:0});
+      Object.assign(state,{metrics,completedAt,retryAt:0,failure:null,failedAt:null});
     }
-  },()=>now);
-  return {id,coordinator,state,snapshot:()=>snapshot, advance:ms=>{now+=ms;},
+  };
+  const coordinator = createCoordinator(store,()=>now);
+  return {id,coordinator,state,store,clock:()=>now,snapshot:()=>snapshot, advance:ms=>{now+=ms;},
     jump:time=>{now=Date.parse('2026-12-03T'+time+'+07:00');},
     poll:(status='READY',cycleId)=>coordinator.poll({runnerId:id,state:status,cycleId}),
     finish:(job,result)=>coordinator.finish({runnerId:id,cycleId:job.id,...result})};
@@ -144,6 +147,77 @@ test('WIB boundaries, overlap, midnight and invalid settings',async () => {
   assert.equal(s.snapshot(),'last good');
 });
 
+test('access denial persists across restart and settings changes until explicit admin resume',async () => {
+  const s=scenario();
+  const {job}=await s.poll();
+  await s.finish(job,{failure:'ACCESS_DENIED'});
+  const restarted=createCoordinator(s.store,s.clock);
+  await restarted.configure({...config,interval:5});
+  s.advance(600_000);
+  const poll=(state='CLOSED')=>restarted.poll({runnerId:s.id,state});
+  assert.deepEqual(await poll(),{active:false,accessPaused:true});
+  assert.equal((await restarted.status()).canResume,true);
+  await assert.rejects(restarted.request('sync'),{statusCode:409});
+  await assert.rejects(restarted.request('login'),{statusCode:409});
+  assert.equal(s.snapshot(),'last good');
+  await restarted.request('resume-access');
+  assert.equal(s.state.failure,'ACCESS_RESUMED');
+  assert.ok((await poll('READY')).job);
+});
+
+test('navigation denial during login cannot start a job and navigation Retry-After survives restart',async () => {
+  const s=scenario();
+  const retryAt=s.clock()+90_000;
+  assert.deepEqual(await s.coordinator.poll({runnerId:s.id,state:'RATE_LIMITED',retryAt}),{active:false});
+  const restarted=createCoordinator(s.store,s.clock);
+  const poll=state=>restarted.poll({runnerId:s.id,state});
+  assert.deepEqual(await poll('CLOSED'),{active:false});
+  assert.equal(s.state.retryAt,retryAt);
+  assert.deepEqual(await poll('ACCESS_DENIED'),{active:false,accessPaused:true});
+  s.advance(120_000);
+  assert.deepEqual(await poll('READY'),{active:false,accessPaused:true});
+  assert.equal(s.state.failure,'ACCESS_DENIED');
+});
+
+test('fresh snapshot becomes Data lama on login loss and runner failure and recovers on publish',async () => {
+  for (const failure of ['LOGIN_REQUIRED','BROWSER_FAILED','OFFLINE']) {
+    const s=scenario();
+    const {job}=await s.poll();
+    await s.finish(job,{result:{coverage:{[keys[0]]:[{number:'WO1',status:'COMPWORK',statusDate:'2026-12-03 07:30:00'}]},requests:1}});
+    const read=async()=>{
+      const data=[{}];
+      const pool={execute:async()=>[[{lookup_key:keys[0],workorders:s.snapshot()[keys[0]],completed_ms:s.state.completedAt,
+        failure_code:s.state.failure,failure_ms:s.state.failedAt,settings:config}]]};
+      await attachSnapshot(pool,[{...acceptedRow,sc_in:keys[0]}],data,s.clock());
+      return data[0].bima;
+    };
+    assert.equal((await read()).stale,false);
+    if (failure==='OFFLINE') {s.advance(26_000); await s.coordinator.status();}
+    else {s.advance(1000); await s.poll(failure);}
+    assert.equal((await read()).stale,true);
+    assert.equal((await read()).workorders[0].number,'WO1');
+    s.advance(601_000);
+    const next=(await s.poll()).job;
+    await s.finish(next,{result:{coverage:{[keys[0]]:[]},requests:1}});
+    assert.equal((await read()).stale,false);
+  }
+});
+
+test('browser treats navigation 403 as denial before considering login, and preserves navigation Retry-After',async () => {
+  const now=Date.parse('2026-12-03T07:30:00+07:00');
+  for (const status of [403,429]) {
+    let navigations=0;
+    const page={setDefaultTimeout(){},isClosed:()=>false,goto:async()=>{navigations++;return {status:()=>status,headerValue:async()=> '75'};}};
+    const context=Object.assign(new EventEmitter(),{route:async()=>{},pages:()=>[page],close:async()=>{}});
+    const browser=createBrowser({launchPersistentContext:async()=>context},'fixture',{
+      list:new URL('https://work.example/list'),search:new URL('https://work.example/search')
+    },()=>now);
+    await assert.rejects(browser.open(),status===403?{code:'ACCESS_DENIED'}:{code:'RATE_LIMITED',retryAt:now+75_000});
+    assert.equal(navigations,1);
+    await browser.close();
+  }
+});
+
 test('failed last page preserves snapshot, login resumes and successful empty results publish',async () => {
   const s=scenario();
   const {job}=await s.poll();
@@ -165,6 +239,33 @@ test('failed last page preserves snapshot, login resumes and successful empty re
   assert.equal(s.state.retryAt,retryAt);
   assert.equal((await s.poll()).job,undefined);
   await assert.rejects(s.coordinator.request('sync'),{statusCode:409});
+});
+
+test('runner reports navigation denial before any reopen and does not retry without approval',async () => {
+  const {createRunner}=require('../src/bima/runner');
+  const {BimaError}=require('../src/bima/contract');
+  const s=scenario(), stop=new AbortController();
+  let opens=0, polls=0, pauses=0;
+  const browser={
+    state:()=> 'CLOSED',
+    open:async()=>{opens++;throw new BimaError('ACCESS_DENIED');},
+    close:async()=>{},
+    inspect:async()=>assert.fail('unexpected inspect'),
+    search:async()=>assert.fail('unexpected search')
+  };
+  const api=(action,input)=>{
+    assert.equal(action,'poll');
+    polls++;
+    return s.coordinator.poll(input);
+  };
+  await createRunner({api,browser,runnerId:s.id,clock:s.clock,pause:async()=>{
+    await new Promise(resolve=>setImmediate(resolve));
+    s.advance(60_000);
+    if(++pauses===5) stop.abort();
+  }}).run(stop.signal);
+  assert.equal(opens,1);
+  assert.equal(polls,5);
+  assert.equal(s.state.failure,'ACCESS_DENIED');
 });
 
 test('disabled default, admin role/CSRF and the versioned loopback runner authentication',async t => {
@@ -191,6 +292,11 @@ test('disabled default, admin role/CSRF and the versioned loopback runner authen
   assert.equal((await fetch(base+'/internal/bima/v1/poll',internal)).status,403);
   internal.headers.Authorization='Bearer '+token;
   assert.equal((await fetch(base+'/internal/bima/v1/poll',internal)).status,200);
+  await s.poll('ACCESS_DENIED');
+  const resume=role=>fetch(base+'/admin/resume-access',{method:'POST',headers:{...headers,'x-role':role},body:'{}'});
+  assert.equal((await resume('ADMIN')).status,403);
+  assert.equal((await fetch(base+'/admin/resume-access',{method:'POST',headers:{'x-role':'SUPER_ADMIN'}})).status,403);
+  assert.equal((await resume('SUPER_ADMIN')).status,200);
   assert.equal(authorizeRunner({socket:{remoteAddress:'192.0.2.1'},headers:{authorization:'Bearer '+token}},token),false);
   delete env.HDWORK2_BIMA_ENABLED;
   assert.equal((await fetch(base+'/internal/bima/v1/poll',internal)).status,404);

@@ -5,7 +5,7 @@ const {BATCH_SIZE, settings, validWorkorder, windowFor} = require('./contract');
 
 const HEARTBEAT_MS = 25_000;
 const CYCLE_MS = 8 * 60_000;
-const runnerStates = new Set(['CLOSED','STARTING','LOGIN_REQUIRED','READY','BROWSER_FAILED']);
+const runnerStates = new Set(['CLOSED','STARTING','LOGIN_REQUIRED','READY','BROWSER_FAILED','ACCESS_DENIED','RATE_LIMITED']);
 const failureCodes = new Set([
   'LOGIN_REQUIRED','BROWSER_FAILED','RATE_LIMITED','ACCESS_DENIED','UPSTREAM_HTTP','UPSTREAM_HTML',
   'UPSTREAM_APPLICATION','INVALID_PAGINATION','INVALID_WORKORDER','INVALID_REQUEST','SEARCH_TIMEOUT',
@@ -55,30 +55,38 @@ function createCoordinator(store, clock = Date.now) {
   function nextDue(state, now, window) {
     if (state.failure && state.retryAt) return state.retryAt;
     const last = Math.max(lastCycleAt, state.completedAt || 0);
-    const due = syncRequested || resumeAfterLogin || last < window.start ? now : last + state.config.interval * 60_000;
+    const due = syncRequested || resumeAfterLogin || state.failure === 'ACCESS_RESUMED' || last < window.start ? now : last + state.config.interval * 60_000;
     return Math.max(due, state.retryAt);
   }
-  async function expire(window, now) {
+  async function expire(state, window, now) {
     if (cycle && (!window.active || now >= cycle.deadline || !online(now))) {
       cycle = null;
       await store.fail(window.active ? 'CYCLE_TIMEOUT' : 'WINDOW_CLOSED', now, window.active ? now + 60_000 : 0);
       return true;
     }
+    if (window.active && runner?.state === 'READY' && !online(now) && state.completedAt &&
+        (!state.failure || state.failedAt < state.completedAt)) {
+      await store.fail('RUNNER_OFFLINE', now, state.retryAt);
+      return true;
+    }
   }
   function presentation(state, window, now) {
+    if (state.failure === 'ACCESS_DENIED') return 'ACCESS_DENIED';
     if (!state.config.enabled) return 'DISABLED';
     if (!window.active) return 'OUTSIDE_HOURS';
     if (!online(now)) return 'WAITING_RUNNER';
     if (runner.state === 'LOGIN_REQUIRED') return 'LOGIN_REQUIRED';
     if (cycle) return 'SYNCING';
-    if (runner.state === 'BROWSER_FAILED' || (state.failure && (state.failedAt || 0) >= (state.completedAt || 0))) return 'FAILED';
+    if (runner.state === 'BROWSER_FAILED' || (state.failure && state.failure !== 'ACCESS_RESUMED' &&
+        (state.failedAt || 0) >= (state.completedAt || 0))) return 'FAILED';
     return runner.state === 'READY' ? 'CONNECTED' : 'WAITING_RUNNER';
   }
 
   return {
     status: () => serialize(async () => {
-      const state = await store.state();
+      let state = await store.state();
       const now = clock(), window = windowFor(state.config, now);
+      if (await expire(state, window, now)) state = await store.state();
       const scope = await store.scope();
       const due = nextDue(state, now, window);
       return {
@@ -86,9 +94,10 @@ function createCoordinator(store, clock = Date.now) {
         runner: online(now) ? runner.state : 'OFFLINE',
         scopeOrders: scope.orders, uniqueKeys: scope.keys.length,
         metrics: state.metrics, completedAt: state.completedAt, failedAt: state.failedAt, failure: state.failure,
-        nextAt: !state.config.enabled ? null : !window.active || due >= window.end ? Math.max(window.nextStart,state.retryAt) : due,
-        canControl: window.active && Boolean(online(now)) && ['READY','LOGIN_REQUIRED'].includes(runner.state) && !cycle && !loginRequested && !syncRequested,
-        canSync: window.active && Boolean(online(now)) && runner.state === 'READY' && !cycle && !loginRequested && !syncRequested && now >= state.retryAt
+        nextAt: !state.config.enabled || state.failure === 'ACCESS_DENIED' ? null : !window.active || due >= window.end ? Math.max(window.nextStart,state.retryAt) : due,
+        canResume: state.failure === 'ACCESS_DENIED',
+        canControl: state.failure !== 'ACCESS_DENIED' && window.active && Boolean(online(now)) && ['READY','LOGIN_REQUIRED'].includes(runner.state) && !cycle && !loginRequested && !syncRequested,
+        canSync: state.failure !== 'ACCESS_DENIED' && window.active && Boolean(online(now)) && runner.state === 'READY' && !cycle && !loginRequested && !syncRequested && now >= state.retryAt
       };
     }),
     configure: value => serialize(async () => {
@@ -101,9 +110,16 @@ function createCoordinator(store, clock = Date.now) {
       lastCycleAt = 0;
     }),
     request: action => serialize(async () => {
-      if (!['login','sync'].includes(action)) reject(404);
+      if (!['login','sync','resume-access'].includes(action)) reject(404);
       const state = await store.state(), now = clock(), window = windowFor(state.config, now);
-      await expire(window, now);
+      if (action === 'resume-access') {
+        if (state.failure !== 'ACCESS_DENIED') reject(409);
+        await store.fail('ACCESS_RESUMED', now, state.retryAt);
+        syncRequested = true;
+        return;
+      }
+      if (state.failure === 'ACCESS_DENIED') reject(409, 'Akses BIMA perlu ditinjau oleh Super Admin.');
+      await expire(state, window, now);
       if (!window.active || !online(now) || !['READY','LOGIN_REQUIRED'].includes(runner.state) || cycle || loginRequested || syncRequested ||
           (action === 'sync' && (now < state.retryAt || runner.state !== 'READY'))) {
         reject(409, 'Runner belum siap atau sedang bekerja.');
@@ -115,17 +131,34 @@ function createCoordinator(store, clock = Date.now) {
       if (!/^[a-f0-9-]{36}$/.test(input?.runnerId || '') || !runnerStates.has(input.state)) reject(400);
       let state = await store.state();
       const now = clock(), window = windowFor(state.config, now);
-      if (await expire(window, now)) state = await store.state();
+      if (await expire(state, window, now)) state = await store.state();
       if (online(now) && runner.id !== input.runnerId) reject(409);
-      if (input.state === 'BROWSER_FAILED' && runner?.state !== 'BROWSER_FAILED' && window.active && !cycle) {
-        await store.fail('BROWSER_FAILED', now, Math.max(state.retryAt, now + 30_000));
+      const previous = runner?.state;
+      runner = {id: input.runnerId, state: input.state, lastSeen: now};
+      const denied = input.state === 'ACCESS_DENIED';
+      if (denied && state.failure !== 'ACCESS_DENIED') {
+        await store.fail('ACCESS_DENIED', now, state.retryAt);
+        cycle = null;
+        loginRequested = syncRequested = resumeAfterLogin = false;
+      }
+      if (denied || state.failure === 'ACCESS_DENIED') return {active: false, accessPaused: true};
+      if (window.active && !cycle && input.state !== previous) {
+        if (input.state === 'BROWSER_FAILED') await store.fail('BROWSER_FAILED', now, Math.max(state.retryAt, now + 30_000));
+        if (input.state === 'LOGIN_REQUIRED' && (state.completedAt || previous === 'READY')) {
+          await store.fail('LOGIN_REQUIRED', now, state.retryAt);
+        }
+        if (input.state === 'RATE_LIMITED') {
+          const retryAt = Number.isSafeInteger(input.retryAt) && input.retryAt > now ? input.retryAt : now + 600_000;
+          await store.fail('RATE_LIMITED', now, Math.max(state.retryAt, retryAt));
+          return {active: false};
+        }
       }
       if (input.state === 'LOGIN_REQUIRED') resumeAfterLogin = true;
-      runner = {id: input.runnerId, state: input.state, lastSeen: now};
       if (!window.active) {
         loginRequested = syncRequested = resumeAfterLogin = false;
         return {active: false};
       }
+      if (!cycle && state.failure === 'RATE_LIMITED' && now < state.retryAt) return {active: false};
       if (input.cycleId && input.cycleId !== cycle?.id) return {active: true, end: window.end, cancel: input.cycleId !== finishedId};
       if (loginRequested && !cycle && ['READY','LOGIN_REQUIRED'].includes(input.state)) {
         loginRequested = false;
@@ -142,7 +175,7 @@ function createCoordinator(store, clock = Date.now) {
     }),
     finish: input => serialize(async () => {
       const state = await store.state(), now = clock(), window = windowFor(state.config, now);
-      await expire(window, now);
+      await expire(state, window, now);
       if (!window.active || !cycle || cycle.id !== input?.cycleId || cycle.owner !== input.runnerId) reject(409);
       const job = cycle;
       finishedId = job.id;
@@ -153,9 +186,14 @@ function createCoordinator(store, clock = Date.now) {
           runner.state = 'LOGIN_REQUIRED';
           resumeAfterLogin = true;
         }
+        if (input.failure === 'ACCESS_DENIED') {
+          await store.fail('ACCESS_DENIED', now, state.retryAt);
+          loginRequested = syncRequested = resumeAfterLogin = false;
+          return;
+        }
         const retryAt = Number.isSafeInteger(input.retryAt) && input.failure === 'RATE_LIMITED' ? input.retryAt : 0;
         const delay = input.failure === 'LOGIN_REQUIRED' ? 0 : Math.min(state.config.interval * 60_000, 120_000);
-        await store.fail(input.failure, now, Math.max(retryAt, now + delay));
+        await store.fail(input.failure, now, Math.max(state.retryAt, retryAt, now + delay));
         return;
       }
       const {scope} = job;

@@ -9,12 +9,13 @@ type Metrics = {found:number; missing:number; totalWO:number; requests:number; p
 type Status = {
   settings:Settings; state:string; runner:string; scopeOrders:number; uniqueKeys:number;
   metrics:Metrics|null; completedAt:number|null; failedAt:number|null; failure:string|null;
-  nextAt:number|null; canControl:boolean; canSync:boolean;
+  nextAt:number|null; canControl:boolean; canSync:boolean; canResume:boolean;
 };
 
 const statusLabels:Record<string,string> = {
   DISABLED:'NONAKTIF', OUTSIDE_HOURS:'DI LUAR JAM OPERASIONAL', WAITING_RUNNER:'MENUNGGU RUNNER',
-  LOGIN_REQUIRED:'PERLU LOGIN ULANG', CONNECTED:'TERHUBUNG', SYNCING:'SINKRONISASI', FAILED:'GAGAL'
+  LOGIN_REQUIRED:'PERLU LOGIN ULANG', CONNECTED:'TERHUBUNG', SYNCING:'SINKRONISASI', FAILED:'GAGAL',
+  ACCESS_DENIED:'AKSES DITOLAK · SINKRONISASI DIJEDA'
 };
 const runnerLabels:Record<string,string> = {
   OFFLINE:'Offline', CLOSED:'Browser ditutup', STARTING:'Browser sedang disiapkan',
@@ -103,6 +104,7 @@ function SettingsPanel() {
     <Section title="Status koneksi" description={status ? statusLabels[status.state] ?? status.state : 'Memuat status…'}>
       {facts && <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">{facts.map(([label,value])=><div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words font-medium">{value ?? '—'}</dd></div>)}</dl>}
       <div className="mt-4 flex flex-wrap gap-2">
+        {status?.canResume && <Button disabled={busy || Boolean(readError)} onClick={()=>void act('resume-access',{},'Percobaan akses diizinkan kembali.')}>Izinkan lanjut setelah meninjau akses</Button>}
         <Button disabled={busy || Boolean(readError) || !status?.canControl} variant="outline" onClick={()=>void act('login',{},'Perintah login dikirim ke runner.')}>Buka login di PC kantor</Button>
         <Button disabled={busy || Boolean(readError) || !status?.canSync} onClick={()=>void act('sync',{},'Sinkronisasi masuk antrean.')}>Sinkronisasi sekarang</Button>
       </div>
