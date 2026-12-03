@@ -1,6 +1,7 @@
+import type {BimaSnapshot} from './BimaCell';
 export type Feedback={status:string;deliveryId:string;errorCode:string|null};
-export type Work={escalated?:boolean;inet?:string|null;snOnt?:string|null;purpose?:string;feedback?:Feedback|null;id:string;command:string;module:string;status:string;decision:string|null;duplicateOf:string|null;ownerId:number|null;ownerName:string|null;finalName:string|null;version:number;scIn:string|null;inetMasked:string|null;receivedAt:string;startedAt:string|null;finishedAt:string|null;note:string|null};
-export type WorkList={data:Work[];page:number;hasMore:boolean;serverNow:string;capabilities?:{escalate:boolean;completionConfirmation:boolean}};
+export type Work={bima?:BimaSnapshot;escalated?:boolean;inet?:string|null;snOnt?:string|null;purpose?:string;feedback?:Feedback|null;id:string;command:string;module:string;status:string;decision:string|null;duplicateOf:string|null;ownerId:number|null;ownerName:string|null;finalName:string|null;version:number;scIn:string|null;inetMasked:string|null;receivedAt:string;startedAt:string|null;finishedAt:string|null;note:string|null};
+export type WorkList={data:Work[];page:number;hasMore:boolean;serverNow:string;capabilities?:{escalate:boolean;completionConfirmation:boolean;bima?:boolean}};
 export type Detail={data:Work;capabilities?:{escalate:boolean;completionConfirmation:boolean};originalMessage?:string|null;fields?:Record<string,string|null>;requestText?:string|null;previous:Work|null;history:{id:string;action:string;from:string;to:string;actor:string;at:string;note:string|null;previousOwnerId:number|null;previousOwnerName?:string|null;ownerId:number|null}[];page:number;hasMore:boolean;serverNow:string};
 function elapsed(start:string|null,now:number){
  const began=start?Date.parse(start):NaN;

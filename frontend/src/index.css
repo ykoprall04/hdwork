@@ -1019,6 +1019,8 @@ body {
   }
 }
 
+.op-page .op-bima-copy { width:24px; height:24px; min-height:24px; }
+
 @media (min-width: 768px) {
   .op-order-table:is([data-incoming-layout], [data-b2c-process]) { table-layout:fixed; }
   .op-order-table:is([data-incoming-layout], [data-b2c-process]) td { padding:8px; vertical-align:middle; }
@@ -1030,6 +1032,7 @@ body {
   .op-order-table[data-incoming-layout] th:last-child { width:calc(4.75rem + var(--op-incoming-action-space)); }
   .op-order-table[data-b2c-process] :is(th,td) { padding:6px 8px; vertical-align:middle; }
   .op-order-table[data-b2c-process] th:first-child { width:29%; }
+  .op-order-table[data-b2c-process] th[data-column="BIMA"] { width:clamp(8.5rem,13vw,12rem); }
   .op-order-table[data-b2c-process] th[data-column="Kategori"] { width:13%; }
   .op-order-table[data-b2c-process] th:last-child { width:6.5rem; }
   .op-order-table[data-b2c-process] th[data-column="Durasi"] { width:5rem; }

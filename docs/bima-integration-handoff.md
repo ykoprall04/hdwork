@@ -1,0 +1,68 @@
+# Integrasi BIMA HD Work 2.0
+
+BIMA menyediakan nomor dan status WO untuk PROSES CEK TIAL. Integrasi memakai hasil [Technical Discovery](bima-technical-discovery.md). Rilis awal perlu validasi staging Windows dengan konfigurasi UI dari PoC. Pada instalasi baru, flag backend dan pengaturan jadwal sama-sama nonaktif.
+
+## Arsitektur
+
+- `src/bima/runner.js` menjalankan loop serial dan heartbeat melalui API loopback versi 1. Chrome hidup dalam persistent context headed pada sesi Windows operator. `src/bima/browser.js` memeriksa sesi, membuka SSO saat diperlukan, dan mengenali halaman landing lewat URL dan kontrol yang dikonfigurasi. Operator menyelesaikan login serta MFA. Runner membuka Workorder List. Profil menyimpan sesi secara lokal.
+- `createBrowser().search()` mengisi filter dan memakai tombol pencarian atau halaman berikutnya pada UI. Intersepsi membatasi endpoint pencarian ke satu POST yang cocok dengan batch dan nomor halaman yang sedang diharapkan. Payload dari UI diteruskan apa adanya. Request otomatis ke endpoint ini diblokir, termasuk saat cakupan kosong. Default filter dan sort diperiksa konsisten antarhalaman pada batch yang sama. Batch maksimum 23 kunci, halaman berisi hingga 10 WO, dan jeda antarpencarian minimal 1,5 detik.
+- `src/bima/contract.js` memuat `lookupKey()`, `windowFor()`, dan `collect()`. Pencocokan persis memakai `c_channelid_tsel`. Kunci polos DGPS/LP/FMC ditrim tanpa mengubah nilai asli. Bentuk bersuffix berstatus **Format belum didukung**. Banyak order dapat berbagi satu kunci dan satu kunci dapat memiliki banyak WO.
+- `src/bima/coordinator.js` membatasi satu runner dan satu siklus pada proses Web aktif, dengan heartbeat kedaluwarsa 25 detik, batas siklus delapan menit, dan pemutusan saat jendela WIB berakhir. Web restart membatalkan lease yang sedang berjalan. Jadwal, waktu sukses terakhir, metrik, dan pembatasan 429 tersimpan di MySQL. Perintah manual menunggu poll runner dan hilang bila Web restart. Jendela harian bawaan 07.30–22.00 WIB, dengan interval 10 menit. Interval dapat diatur 1–240 menit dengan jam mulai sebelum jam berhenti pada hari yang sama.
+- `src/bima/store.js` memakai pool Web existing. Scope mencakup seluruh `hd2_orders` TIAL `/order` bertimestamp Telegram dengan status `IN_PROGRESS`, termasuk ESKALASI. `publish()` mengganti coverage dan metrik dalam satu transaksi setelah seluruh batch dan halaman valid. Snapshot sebelumnya tetap tersedia saat percobaan gagal. Tanggal status sumber disimpan sebagai string tanpa konversi zona waktu.
+- `src/bima/routes.js` menyediakan kontrol khusus SUPER_ADMIN dengan sesi dan CSRF existing. Runner memakai bearer terpisah dan hanya mengakses `POST /internal/bima/v1/poll` serta `POST /internal/bima/v1/finish` pada API HTTP loopback. Reverse proxy Web mengecualikan path internal. READINESS Web tetap memakai pemeriksaan existing.
+- `attachSnapshot()` menambahkan WO dan status secara bulk setelah kueri daftar menerapkan hak modul dan filter order. `BimaCell.tsx` menampilkan nomor yang dapat disalin, status per WO, dan keadaan data. `BimaIntegration.tsx` menampilkan pengaturan, status autentikasi/runner, cakupan saat ini dan metrik siklus sukses terakhir. Kolom hanya tersedia di PROSES CEK TIAL ketika flag Web aktif. Snapshot gagal atau melewati dua interval ditandai **Data lama**.
+
+## Database dan kontrol Web
+
+1. Gunakan instance staging terisolasi. Pasang dan verifikasi validator grants Web yang mengenali tabel BIMA sebelum memberi hak baru pada identitas pool. Gunakan prosedur overlay yang sudah tercatat di [Deployment Status](DEPLOYMENT-STATUS.md) jika updater memerlukan pin validator yang sudah cocok.
+2. Tinjau [migrasi 026](../database/manual/026_hdwork2_bima.sql) dan [grants BIMA](../database/manual/hdwork2-bima-grants.review.sql). Verifikasi identitas schema dan akun staging. Terapkan SQL hanya di staging terlebih dahulu, melalui proses review migrasi yang berlaku. `hd2_bima_state` menyimpan satu baris konfigurasi dan metadata. `hd2_bima_snapshot` menyimpan satu array WO berisi pasangan unik nomor/status/tanggal per kunci, termasuk array kosong untuk hasil sah.
+3. Di konfigurasi Web yang diproteksi, siapkan `HDWORK2_BIMA_ENABLED=true` dan `HDWORK2_BIMA_RUNNER_TOKEN` berupa 32 byte acak dalam heksadesimal huruf kecil. Simpan nilai yang sama di konfigurasi privat runner. Web harus mengaktifkan sesi V2, operasi dan pool baca/tulis yang telah disetujui. Flag tetap mati untuk rollout awal sampai staging lulus.
+4. Setelah Web siap, SUPER_ADMIN mengelola jadwal dan status dari **Pengelolaan → Integrasi BIMA**. Tombol login membuka SSO di PC kantor. Aktifkan integrasi setelah operator dan runner tersedia. Status berubah menjadi offline setelah heartbeat hilang.
+
+## Runner Windows
+
+Gunakan checkout rilis yang sesuai dengan API Web dan Node.js 24. Pasang Playwright dari lockfile frontend dengan `npm ci --prefix frontend`. Runner memakai Chrome sistem melalui `channel: "chrome"`. Tidak perlu mengunduh paket browser Playwright untuk PC kantor.
+
+Buat direktori privat akun operator dengan ACL terbatas di luar checkout. Buat direktori profil kosong yang didedikasikan untuk BIMA. Buat JSON privat pada direktori tersebut menggunakan bentuk berikut. Isi URL lengkap dan selector berdasarkan bukti PoC lokal atau DOM staging yang sah. Selector harus stabil dan mengidentifikasi satu kontrol. Simpan JSON dan profil di luar direktori yang dapat dijangkau server Web.
+
+```json
+{
+  "apiUrl": "http://127.0.0.1:3090/",
+  "runnerToken": "<token loopback privat>",
+  "profile": "C:\\Users\\OPERATOR\\AppData\\Local\\HDWork2-BIMA\\chrome-profile",
+  "ssoUrl": "https://<host-sso>/<jalur-login>",
+  "landingUrl": "https://<host-wfm>/<jalur-landing>",
+  "workorderUrl": "https://<host-wfm>/<jalur-workorder-list>",
+  "searchUrl": "https://<host-wfm>/<endpoint-POST-pencarian>",
+  "selectors": {
+    "landingReady": "<indikator landing setelah MFA>",
+    "loginRequired": "<indikator login pada SSO dan WFM>",
+    "searchInput": "<input filter SC order>",
+    "searchSubmit": "<tombol pencarian>",
+    "nextPage": "<tombol halaman berikutnya>"
+  }
+}
+```
+
+Jalankan sekali dari sesi operator, dengan path JSON privat sebagai argumen. Skrip mendaftarkan task `HDWork2-BIMA-Runner` dengan logon interaktif, akun yang sedang login, satu instance, dan working directory checkout. Untuk simulasi pada sesi yang sudah berjalan, gunakan `Start-ScheduledTask -TaskName HDWork2-BIMA-Runner` setelah registrasi. Task membuka Chrome hanya pada jam aktif saat Web mengirim izin.
+
+```powershell
+.\scripts\install-bima-runner.ps1 -ConfigPath 'C:\Users\OPERATOR\AppData\Local\HDWork2-BIMA\runner.json'
+```
+
+Jaga direktori privat dan profil di bawah akun operator yang sama. Perbarui token Web dan runner bersama saat rotasi. Password dan OTP dimasukkan manual di SSO.
+
+## Penerimaan staging lokal dengan Codex CLI
+
+1. Gunakan database staging dan fixture TIAL yang disetujui. Verifikasi profil dan task hanya dimiliki satu runner. Uji login manual/MFA dan navigasi otomatis ke Workorder List. Cocokkan selector dengan bukti discovery dan pastikan request awal otomatis yang diblokir tetap memungkinkan UI membuka kontrol pencarian.
+2. Verifikasi satu siklus dari UI staging hingga snapshot, dan cocokkan jumlah coverage, WO, dan halaman dengan data fixture. Pastikan PROSES CEK order sendiri dan semua petugas mengikuti hak modul, termasuk ESKALASI pada TIAL dan pengecualian REQ. Ambil sampel multi-WO aktual hanya bila tersedia data yang diizinkan.
+3. Uji expiry dan logout pada profil khusus. Pastikan **PERLU LOGIN ULANG** muncul, hasil lama tetap terlihat, dan pencarian lanjut setelah MFA. Uji respons 429 beserta Retry-After, kegagalan halaman terakhir, dan peluncuran ulang setelah browser crash.
+4. Uji batas jam mulai/berhenti WIB, Windows lock dan sleep secara terpisah, lalu logout dan reboot terkontrol. Pastikan satu instance runner dan satu tab kerja, Web tetap READY, dan browser baru hidup setelah operator login. Uji penerimaan sebelum dan sesudah pembaruan Web.
+5. Catat CPU dan RAM proses Chrome milik runner pada startup, idle, dan beberapa siklus dengan jumlah kunci serta halaman yang tercatat. Gunakan PID dari konteks khusus dan bandingkan dengan baseline discovery. Catat peak dan working set terpisah karena Chrome dapat berbagi halaman memori.
+6. Pertahankan suffix sebagai format belum didukung. Validasi potong suffix baru boleh diusulkan setelah ada sampel TIAL representatif yang menghubungkan identifier mentah, base, dan WO secara persis. Simpan bukti secara privat.
+
+## Deployment dan rollback
+
+- Rollout Web mengikuti `hdwork-update.cmd` resmi dan review schema/grants existing. `src/bima` ikut payload Web. SQL, konfigurasi privat, profil, dan installer task diproses terpisah. Setelah prasyarat diverifikasi sesuai prosedur existing, jalankan updater dengan `-DatabasePrerequisitesVerified -KeepPrevious`. Opsi tersebut melewati pemaketan SQL dan menuntut pin validator grants cocok. Pastikan health dan READY, hak akses, serta versi API runner `v1` sebelum mengaktifkan jadwal.
+- Runner mengacu pada checkout rilis dan lockfile yang telah diverifikasi, independen dari proses Web. Saat kode runner berubah, hentikan task runner, perbarui checkout/instalasi dependensi sesuai rilis, lalu mulai task lagi pada sesi operator. Profil dan konfigurasi privat tetap berada di direktori khusus.
+- Untuk menghentikan sinkronisasi, nonaktifkan integrasi dari panel. Untuk menyembunyikan seluruh fitur, matikan flag Web dan gunakan handoff Web existing. Simpan snapshot saat rollback. Jika kembali ke Web dengan validator yang lebih lama, cabut hanya grants BIMA yang tercantum dalam file review **sebelum** start versi lama. Pulihkan pin dan konfigurasi melalui rollback resmi dan verifikasi READY. Tidak perlu menghapus tabel. Setiap perubahan Courier, PM2, atau integrasi lain berada di luar prosedur ini.

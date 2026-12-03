@@ -1,0 +1,175 @@
+'use strict';
+
+const {randomUUID} = require('node:crypto');
+const {BATCH_SIZE, settings, validWorkorder, windowFor} = require('./contract');
+
+const HEARTBEAT_MS = 25_000;
+const CYCLE_MS = 8 * 60_000;
+const runnerStates = new Set(['CLOSED','STARTING','LOGIN_REQUIRED','READY','BROWSER_FAILED']);
+const failureCodes = new Set([
+  'LOGIN_REQUIRED','BROWSER_FAILED','RATE_LIMITED','ACCESS_DENIED','UPSTREAM_HTTP','UPSTREAM_HTML',
+  'UPSTREAM_APPLICATION','INVALID_PAGINATION','INVALID_WORKORDER','INVALID_REQUEST','SEARCH_TIMEOUT',
+  'CONTROL_UNAVAILABLE','CYCLE_TIMEOUT','PUBLISH_FAILED'
+]);
+
+function reject(statusCode, publicMessage) {
+  throw Object.assign(new Error('BIMA_REQUEST_REJECTED'), {statusCode, publicMessage});
+}
+
+function validateResult(result, keys) {
+  const coverage = result?.coverage;
+  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage) ||
+      Object.keys(coverage).length !== keys.length || !Number.isSafeInteger(result.requests)) reject(400);
+  let found = 0, totalWO = 0, minimumRequests = 0;
+  const seen = new Set();
+  for (let offset = 0; offset < keys.length; offset += BATCH_SIZE) {
+    let count = 0;
+    for (const key of keys.slice(offset, offset + BATCH_SIZE)) {
+      const rows = coverage[key];
+      if (!Array.isArray(rows)) reject(400);
+      if (rows.length) found++;
+      for (const row of rows) {
+        if (!validWorkorder(row) || seen.has(row.number) || Object.keys(row).length !== 3) reject(400);
+        seen.add(row.number);
+      }
+      count += rows.length;
+    }
+    totalWO += count;
+    minimumRequests += Math.max(1, Math.ceil(count / 10));
+  }
+  if (result.requests !== minimumRequests) reject(400);
+  return {found, missing: keys.length - found, totalWO, requests: result.requests, pages: result.requests};
+}
+
+function createCoordinator(store, clock = Date.now) {
+  let runner, cycle, loginRequested = false, syncRequested = false;
+  let lastCycleAt = 0, finishedId, resumeAfterLogin = false;
+  let queue = Promise.resolve();
+
+  function serialize(fn) {
+    const result = queue.then(fn);
+    queue = result.catch(() => {});
+    return result;
+  }
+  function online(now) { return runner && now - runner.lastSeen < HEARTBEAT_MS; }
+  function nextDue(state, now, window) {
+    if (state.failure && state.retryAt) return state.retryAt;
+    const last = Math.max(lastCycleAt, state.completedAt || 0);
+    const due = syncRequested || resumeAfterLogin || last < window.start ? now : last + state.config.interval * 60_000;
+    return Math.max(due, state.retryAt);
+  }
+  async function expire(window, now) {
+    if (cycle && (!window.active || now >= cycle.deadline || !online(now))) {
+      cycle = null;
+      await store.fail(window.active ? 'CYCLE_TIMEOUT' : 'WINDOW_CLOSED', now, window.active ? now + 60_000 : 0);
+      return true;
+    }
+  }
+  function presentation(state, window, now) {
+    if (!state.config.enabled) return 'DISABLED';
+    if (!window.active) return 'OUTSIDE_HOURS';
+    if (!online(now)) return 'WAITING_RUNNER';
+    if (runner.state === 'LOGIN_REQUIRED') return 'LOGIN_REQUIRED';
+    if (cycle) return 'SYNCING';
+    if (runner.state === 'BROWSER_FAILED' || (state.failure && (state.failedAt || 0) >= (state.completedAt || 0))) return 'FAILED';
+    return runner.state === 'READY' ? 'CONNECTED' : 'WAITING_RUNNER';
+  }
+
+  return {
+    status: () => serialize(async () => {
+      const state = await store.state();
+      const now = clock(), window = windowFor(state.config, now);
+      const scope = await store.scope();
+      const due = nextDue(state, now, window);
+      return {
+        settings: state.config, state: presentation(state, window, now),
+        runner: online(now) ? runner.state : 'OFFLINE',
+        scopeOrders: scope.orders, uniqueKeys: scope.keys.length,
+        metrics: state.metrics, completedAt: state.completedAt, failedAt: state.failedAt, failure: state.failure,
+        nextAt: !state.config.enabled ? null : !window.active || due >= window.end ? Math.max(window.nextStart,state.retryAt) : due,
+        canControl: window.active && Boolean(online(now)) && ['READY','LOGIN_REQUIRED'].includes(runner.state) && !cycle && !loginRequested && !syncRequested,
+        canSync: window.active && Boolean(online(now)) && runner.state === 'READY' && !cycle && !loginRequested && !syncRequested && now >= state.retryAt
+      };
+    }),
+    configure: value => serialize(async () => {
+      const config = settings(value);
+      await store.configure(config);
+      const wasRunning = Boolean(cycle);
+      cycle = null;
+      if (wasRunning) await store.fail('SETTINGS_CHANGED', clock(), 0);
+      loginRequested = syncRequested = resumeAfterLogin = false;
+      lastCycleAt = 0;
+    }),
+    request: action => serialize(async () => {
+      if (!['login','sync'].includes(action)) reject(404);
+      const state = await store.state(), now = clock(), window = windowFor(state.config, now);
+      await expire(window, now);
+      if (!window.active || !online(now) || !['READY','LOGIN_REQUIRED'].includes(runner.state) || cycle || loginRequested || syncRequested ||
+          (action === 'sync' && (now < state.retryAt || runner.state !== 'READY'))) {
+        reject(409, 'Runner belum siap atau sedang bekerja.');
+      }
+      if (action === 'login') loginRequested = true;
+      else syncRequested = true;
+    }),
+    poll: input => serialize(async () => {
+      if (!/^[a-f0-9-]{36}$/.test(input?.runnerId || '') || !runnerStates.has(input.state)) reject(400);
+      let state = await store.state();
+      const now = clock(), window = windowFor(state.config, now);
+      if (await expire(window, now)) state = await store.state();
+      if (online(now) && runner.id !== input.runnerId) reject(409);
+      if (input.state === 'BROWSER_FAILED' && runner?.state !== 'BROWSER_FAILED' && window.active && !cycle) {
+        await store.fail('BROWSER_FAILED', now, Math.max(state.retryAt, now + 30_000));
+      }
+      if (input.state === 'LOGIN_REQUIRED') resumeAfterLogin = true;
+      runner = {id: input.runnerId, state: input.state, lastSeen: now};
+      if (!window.active) {
+        loginRequested = syncRequested = resumeAfterLogin = false;
+        return {active: false};
+      }
+      if (input.cycleId && input.cycleId !== cycle?.id) return {active: true, end: window.end, cancel: input.cycleId !== finishedId};
+      if (loginRequested && !cycle && ['READY','LOGIN_REQUIRED'].includes(input.state)) {
+        loginRequested = false;
+        return {active: true, end: window.end, login: true};
+      }
+      if (input.state === 'READY' && !cycle && !input.cycleId && now >= nextDue(state, now, window)) {
+        const scope = await store.scope();
+        syncRequested = resumeAfterLogin = false;
+        lastCycleAt = now;
+        cycle = {id: randomUUID(), owner: runner.id, scope, startedAt: now, deadline: Math.min(window.end, now + CYCLE_MS)};
+        return {active: true, end: window.end, job: {id: cycle.id, keys: scope.keys, deadline: cycle.deadline}};
+      }
+      return {active: true, end: window.end};
+    }),
+    finish: input => serialize(async () => {
+      const state = await store.state(), now = clock(), window = windowFor(state.config, now);
+      await expire(window, now);
+      if (!window.active || !cycle || cycle.id !== input?.cycleId || cycle.owner !== input.runnerId) reject(409);
+      const job = cycle;
+      finishedId = job.id;
+      cycle = null;
+      if (input.failure) {
+        if (!failureCodes.has(input.failure)) reject(400);
+        if (input.failure === 'LOGIN_REQUIRED') {
+          runner.state = 'LOGIN_REQUIRED';
+          resumeAfterLogin = true;
+        }
+        const retryAt = Number.isSafeInteger(input.retryAt) && input.failure === 'RATE_LIMITED' ? input.retryAt : 0;
+        const delay = input.failure === 'LOGIN_REQUIRED' ? 0 : Math.min(state.config.interval * 60_000, 120_000);
+        await store.fail(input.failure, now, Math.max(retryAt, now + delay));
+        return;
+      }
+      const {scope} = job;
+      try {
+        const metrics = validateResult(input.result, scope.keys);
+        await store.publish(input.result.coverage, {
+          ...metrics, orders: scope.orders, uniqueKeys: scope.keys.length, durationMs: now - job.startedAt
+        }, now, () => clock() < job.deadline);
+      } catch (error) {
+        await store.fail('PUBLISH_FAILED', clock(), clock() + 60_000);
+        throw error;
+      }
+    })
+  };
+}
+
+module.exports = {createCoordinator, validateResult};

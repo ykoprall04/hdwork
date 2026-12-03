@@ -66,6 +66,14 @@ function reviewOperationalGrants(rows,role,{courierManagementTransition=false}={
    try{const ps=privileges(m[1]);if(!ps.length||ps.some(p=>!allowed.includes(p)))unsafe=true;}catch{unsafe=true;}
    continue;
   }
+  if(scope.length===2&&scope[0]==='hdwork2'&&['read','chatRead','systemRead','courierManagementRead','write','chatWrite','chatWriteFifo','systemWrite','courierManagementWrite'].includes(role)&&['hd2_bima_state','hd2_bima_snapshot'].includes(scope[1])){
+   const writer=role.toLowerCase().includes('write');
+   const allowed=writer?(scope[1]==='hd2_bima_state'
+    ?['SELECT','UPDATE (completed_ms, failure_code, failure_ms, metrics, retry_ms, settings)']
+    :['INSERT','DELETE']):['SELECT'];
+   try{const ps=privileges(m[1]);if(!ps.length||ps.some(p=>!allowed.includes(p)))unsafe=true;}catch{unsafe=true;}
+   continue;
+  }
   if(scope[0]==='hdwork2'&&scope[1]==='hd2_order_notes'&&notePermissions){
    try{const ps=privileges(m[1]);if(!ps.length||ps.some(p=>!notePermissions.includes(p)))unsafe=true;}catch{unsafe=true;}
    continue;
