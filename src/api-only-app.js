@@ -13,6 +13,7 @@ function createApiOnlyApp(env = process.env,{readinessCheck}={}) {
   app.disable('x-powered-by');
   const bima = require('./bima/routes');
   const bimaService = bima.capable(env) ? bima.service() : null;
+  app.locals.bimaService = bimaService;
   // This path is outside the Web HTTPS proxy's /api/ allowlist.
   if (bimaService) app.use('/internal/bima', bima.runnerRoutes(bimaService, env));
   if(env.HDWORK2_EDGE_AUTH_MODE==='application-session')app.use(require('./middlewares/application-session-boundary').applicationSessionBoundary);

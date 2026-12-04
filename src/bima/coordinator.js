@@ -86,6 +86,15 @@ function createCoordinator(store, clock = Date.now) {
   }
 
   return {
+    workStatus(state, now) {
+      const completedAt = state.metrics?.requests === 0 ? null : state.completedAt;
+      const window = windowFor(state.config, now);
+      let status = presentation(state, window, now);
+      if (status === 'WAITING_RUNNER') status = online(now) ? 'NOT_SYNCED' : 'FAILED';
+      if (status === 'CONNECTED' && !completedAt) status = 'NOT_SYNCED';
+      if (status === 'SYNCING' && now >= cycle.deadline) status = 'FAILED';
+      return {state: status, completedAt};
+    },
     status: () => serialize(async () => {
       let state = await store.state();
       const now = clock(), window = windowFor(state.config, now);

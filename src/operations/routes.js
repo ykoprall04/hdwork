@@ -5,7 +5,7 @@ router.use((req,res,next)=>{if(process.env.HDWORK2_OPERATIONS_ENABLED!=='true'||
 let live,exportService;
 const pool=()=>require('../config/operational-pools').getReadPool();
 const writePool=()=>require('../config/operational-pools').getWritePool();
-const read=()=>require('./read').reader(pool());
+const read=bimaService=>require('./read').reader(pool(),bimaService);
 const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){if(res.headersSent)return res.destroy();const code=[400,401,403,404,409,429].includes(e.statusCode)?e.statusCode:503;res.status(code).json({success:false,message:e.publicMessage|| (code===429?'Dua export/koneksi sedang berjalan. Coba lagi nanti.':code===409?'Order sudah berubah atau tindakan tidak sesuai. Muat ulang.':({400:'Identifier atau parameter pekerjaan tidak valid',401:'Sesi telah berakhir',403:'Anda tidak berwenang mengakses pekerjaan ini',404:'Order tidak ditemukan dalam modul yang diizinkan',503:'Layanan pekerjaan belum tersedia. Coba kembali.'}[code]))});}};
 const exporter=()=>exportService||=(require('./export').createExporter({pool:pool(),authenticate:token=>h.service().me(token)}));
 let chatRoutes;router.use('/chat',(req,res,next)=>{chatRoutes||=require('../chat/routes').createRoutes({http:h});return chatRoutes(req,res,next);});
@@ -27,7 +27,7 @@ for(const preview of [true,false])router.post('/courier/:direction/'+(preview?'i
 let vlanRoutes;router.use('/vlan',(req,res,next)=>{vlanRoutes||=require('../vlan/routes').createRoutes({http:h,readPool:pool,writePool});return vlanRoutes(req,res,next);});
 router.get('/orders/:id/vlan-format',wrap(require('../vlan/routes').formatHandler({readOrder:(id,user)=>read().detail(id,user),readPool:pool})));
 router.get('/b2c/readiness',wrap(async(req,res)=>{if(!['SUPER_ADMIN','ADMIN'].includes(req.user.role))throw fail(403);if(process.env.HDWORK2_SYSTEM_MONITORING_ENABLED!=='true')return res.json({success:true,configured:false,readyForControlledTest:false,liveVerified:false,reason:'MONITORING_NOT_ENABLED'});res.json({success:true,...await require('./b2c-readiness').snapshot({pool:pool(),writerAvailable:require('../config/operational-pools').status().write})});}));
-router.get('/orders',wrap(async(req,res)=>res.json({success:true,...await read().list(req.query,req.user)})));
+router.get('/orders',wrap(async(req,res)=>res.json({success:true,...await read(req.app.locals.bimaService).list(req.query,req.user)})));
 const notes=()=>require('./order-notes').createNotes({readPool:pool(),writePool:{getConnection:()=>writePool().getConnection()}});
 router.get('/order-notes',wrap(async(req,res)=>res.json({success:true,...await notes().list(req.query.ids,req.user)})));
 router.post('/orders/:id/hd-note',wrap(async(req,res)=>{h.csrf(req,req.sessionToken);res.json(await notes().save(req.params.id,req.sessionToken,req.user,req.body));}));

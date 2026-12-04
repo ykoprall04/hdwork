@@ -22,13 +22,14 @@ const acceptedRow = {module:'TIAL',command:'order',status:'IN_PROGRESS',telegram
 test('scope includes escalation and deduplicates normalized keys without filters or pagination',async () => {
   const store = createStore({readPool:()=>({execute:async sql=>{
     assert.equal(sql, 'SELECT sc_in FROM hd2_orders WHERE '+SCOPE);
-    assert.match(sql,/access_module='TIAL'.*command='order'.*telegram_timestamp IS NOT NULL.*status='IN_PROGRESS'/);
+    assert.match(sql,/access_module='TIAL'.*command='order'.*telegram_timestamp IS NOT NULL.*status IN \('WAITING','IN_PROGRESS'\)/);
     return [[{sc_in:' DGPS001 '},{sc_in:'DGPS001'},{sc_in:'LP007'},{sc_in:'FMC003'},{sc_in:'DGPS001-AOi4261130084445766cd4480'}]];
   }})});
   assert.deepEqual(await store.scope(),{orders:5,keys:['DGPS001','FMC003','LP007']});
   for(const key of ['dgps001','DGPS001-AOi4261130084445766cd4480','DGPS 001','',null]) assert.equal(lookupKey(key),null);
   assert.equal(eligible({...acceptedRow,escalated:true}),true);
-  for(const update of [{status:'DONE'},{status:'WAITING'},{status:'FAILED'},{command:'req'},{command:'mo'},{command:'config_psb'},{module:'LOGIC_PSB'},{telegram_timestamp:null}]) {
+  assert.equal(eligible({...acceptedRow,status:'WAITING'}),true);
+  for(const update of [{status:'DONE'},{status:'DUPLICATE'},{status:'FAILED'},{command:'req'},{command:'mo'},{command:'config_psb'},{module:'LOGIC_PSB'},{telegram_timestamp:null}]) {
     assert.equal(eligible({...acceptedRow,...update}),false);
   }
 });
@@ -77,7 +78,7 @@ test('snapshot is transactional and deadline, insert or final metadata failure r
       rollback:async()=>{pending=null;},
       release:()=>{released=true;}
     };
-    const store=createStore({writePool:()=>({getConnection:async()=>connection})});
+    const store=createStore({readPool:()=>({execute:async()=>[[]]}),writePool:()=>({getConnection:async()=>connection})});
     const result=store.publish({DGPS001:[]},{},0,()=>fail!=='deadline');
     if(fail) await assert.rejects(result);
     else await result;
@@ -456,43 +457,46 @@ test('BIMA grants are additive for operational Web only and reject extra snapsho
 });
 
 test('order list authorizes by module before any snapshot query, including REQ-only accounts',async () => {
-  const saved={};
-  const variables={HDWORK2_BIMA_ENABLED:'true',HDWORK2_OPERATIONS_ENABLED:'true',HDWORK2_AUTH_V2:'true',DB_NAME:'hdwork2'};
-  for(const [key,value] of Object.entries(variables)) { saved[key]=process.env[key]; process.env[key]=value; }
-  try {
-    const {reader}=require('../src/operations/read');
-    const requests=[];
-    const mockOrders=[{...acceptedRow,id:'tial',escalated:1},{...acceptedRow,id:'req',module:'REQ',command:'req'}];
-    const pool={execute:async(sql,params)=>{
-      requests.push(sql);
-      if(sql.startsWith('SELECT o.id,o.command')) return [mockOrders.filter(row=>params.includes(row.module))];
-      if(sql.includes('LEFT JOIN hd2_bima_snapshot')) {
-        assert.deepEqual(params,['DGPS001']);
-        return [[{lookup_key:'DGPS001',workorders:[{number:'WO123',status:'COMPWORK',statusDate:'upstream'}],
-          completed_ms:Date.now(),failure_ms:null,settings:config}]];
-      }
-      return [[]];
-    }};
-    const query={area:'TIAL',tab:'process',mine:'false'};
-    const account={id:4,role:'SHOW_ONLY',modules:['REQ']};
-    const restricted=await reader(pool).list(query,account);
-    assert.deepEqual(restricted.data.map(row=>row.id),['req']);
-    assert.equal(restricted.data[0].bima,undefined);
-    assert.equal(requests.some(sql=>sql.includes('hd2_bima_snapshot')),false);
-    account.modules.push('TIAL');
-    const authorized=await reader(pool).list(query,account);
-    assert.deepEqual(authorized.data[0].bima.workorders,[{number:'WO123',status:'COMPWORK'}]);
-    assert.equal(authorized.data[0].escalated,true);
-    process.env.HDWORK2_BIMA_ENABLED='false';
-    const off=await reader(pool).list(query,account);
-    assert.equal(off.capabilities.bima,undefined);
-    assert.equal(off.data[0].bima,undefined);
-  } finally {
-    for(const key of Object.keys(variables)) {
-      if(saved[key]===undefined)delete process.env[key];
-      else process.env[key]=saved[key];
+  const {reader}=require('../src/operations/read');
+  const requests=[];
+  const mockOrders=[{...acceptedRow,id:'tial',escalated:1},{...acceptedRow,id:'req',module:'REQ',command:'req'}];
+  const completedAt=Date.parse('2026-12-03T07:29:00+07:00');
+  const pool={execute:async(sql,params)=>{
+    requests.push(sql);
+    if(sql.startsWith('SELECT o.id,o.command')) return [mockOrders.filter(row=>params.includes(row.module))];
+    if(sql.includes('LEFT JOIN hd2_bima_snapshot')) {
+      const empty=mockOrders.length===0;
+      assert.deepEqual(params,empty?[]:['DGPS001']);
+      if(empty) assert.match(sql,/ON FALSE/);
+      return [[{lookup_key:empty?null:'DGPS001',workorders:[{number:'WO123',status:'COMPWORK',statusDate:'upstream'}],
+        completed_ms:completedAt,failure_ms:null,settings:config,metrics:{requests:1,uniqueKeys:1}}]];
     }
-  }
+    return [[]];
+  }};
+  const service={workStatus:state=>{
+    assert.equal(state.config.enabled,true);
+    return {state:'CONNECTED',completedAt:state.completedAt};
+  }};
+  const query={area:'TIAL',tab:'process',mine:'false'};
+  const account={id:4,role:'SHOW_ONLY',modules:['REQ']};
+  const restricted=await reader(pool,service).list(query,account);
+  assert.deepEqual(restricted.data.map(row=>row.id),['req']);
+  assert.equal(restricted.data[0].bima,undefined);
+  assert.equal(restricted.bimaStatus,undefined);
+  assert.equal(requests.some(sql=>sql.includes('hd2_bima_snapshot')),false);
+  account.modules.push('TIAL');
+  const authorized=await reader(pool,service).list(query,account);
+  assert.deepEqual(authorized.bimaStatus,{state:'CONNECTED',completedAt});
+  assert.deepEqual(authorized.data[0].bima.workorders,[{number:'WO123',status:'COMPWORK'}]);
+  assert.equal(authorized.data[0].escalated,true);
+  const off=await reader(pool).list(query,account);
+  assert.deepEqual(off.bimaStatus,{state:'DISABLED',completedAt:null});
+  assert.equal(off.capabilities.bima,undefined);
+  assert.equal(off.data[0].bima,undefined);
+  mockOrders.length=0;
+  const empty=await reader(pool,service).list(query,account);
+  assert.deepEqual(empty.data,[]);
+  assert.deepEqual(empty.bimaStatus,{state:'CONNECTED',completedAt});
 });
 
 test('runner idles while disabled, waits for manual auth, then fences a running search at close of day',async () => {
@@ -535,4 +539,88 @@ test('runner idles while disabled, waits for manual auth, then fences a running 
   assert.ok(closes>=1);
   assert.equal(state,'CLOSED');
   assert.equal(s.snapshot(),'last good');
+});
+
+test('WAITING and picked order share the published lookup, terminal orders are excluded', async () => {
+  const key='DGPS'+'0'.repeat(20)+'1';
+  const queued={...acceptedRow,sc_in:key+'-AOi0'+'a'.repeat(21),status:'WAITING'};
+  const picked={...acceptedRow,sc_in:key,escalated:true};
+  const data=[{},{},{},{}];
+  let calls=0;
+  const pool={execute:async (_sql,values)=>{
+    calls++;
+    assert.deepEqual(values,[key]);
+    return [[{lookup_key:key,workorders:[{number:'WO7',status:'COMPWORK'}],settings:config,completed_ms:1000}]];
+  }};
+  await attachSnapshot(pool,[queued,picked,{...picked,status:'DONE'},{...picked,status:'FAILED'}],data,1001);
+  assert.equal(calls,1);
+  assert.deepEqual(data[0],data[1]);
+  assert.deepEqual(data[2],{});
+  assert.deepEqual(data[3],{});
+});
+
+test('snapshot preserves change time per normalized key and WO through unchanged polls and legacy rows', async () => {
+  const wo = (number,status) => ({number,status,statusDate:'2026-12-03 07:30:00'});
+  let previous = { DGPS1:[wo('WO1','STARTWORK'),wo('WO2','COMPWORK')], DGPS2:[wo('WO1','WORKFAIL')] };
+  let pending;
+  const reader={execute:async sql=>{
+    assert.equal(sql,'SELECT lookup_key,workorders FROM hd2_bima_snapshot');
+    return [Object.entries(previous).map(([lookup_key,rows])=>({lookup_key,workorders:JSON.stringify(rows)}))];
+  }};
+  const writer={getConnection:async()=>({
+    beginTransaction:async()=>{pending={};},
+    execute:async(sql,values)=>{
+      if(sql.startsWith('INSERT'))for(let i=0;i<values.length;i+=2)pending[values[i]]=JSON.parse(values[i+1]);
+    },
+    commit:async()=>{previous=pending;}, rollback:async()=>{}, release(){}
+  })};
+  const store=createStore({readPool:()=>reader,writePool:()=>writer});
+  const started = 10_000;
+  const next={DGPS1:[wo('WO1','COMPWORK'),wo('WO2','COMPWORK'),wo('WO3','WORKFAIL')],DGPS2:[]};
+  await store.publish(next,{},started,()=>true);
+  assert.deepEqual(previous.DGPS1[0].change,{from:'STARTWORK',at:started});
+  assert.equal(previous.DGPS1[1].change,undefined);
+  assert.equal(previous.DGPS1[2].change,undefined);
+  await store.publish(next,{},started+599_999,()=>true);
+  assert.equal(previous.DGPS1[0].change.at,started);
+  const attach=async now=>{
+    const data=[{}];
+    const row={...acceptedRow,sc_in:'DGPS1'};
+    await attachSnapshot({execute:async()=>[[{
+      lookup_key:'DGPS1',workorders:previous.DGPS1,settings:config,completed_ms:started
+    }]]},[row],data,now);
+    return data[0].bima.workorders[0];
+  };
+  assert.deepEqual((await attach(started+599_999)).change,{from:'STARTWORK',at:started});
+  assert.equal((await attach(started+600_000)).change,undefined);
+  await store.publish(next,{},started+600_000,()=>true);
+  assert.equal(previous.DGPS1[0].change,undefined);
+});
+
+test('operator BIMA state is a read-only projection of the runner, schedule and last success', async () => {
+  const s=scenario();
+  const read=()=>s.coordinator.workStatus(s.state,s.clock());
+  assert.deepEqual(read(),{state:'FAILED',completedAt:null});
+  s.jump('07:29:59');
+  assert.equal(read().state,'OUTSIDE_HOURS');
+  s.advance(1_000);
+  await s.poll('STARTING');
+  assert.equal(read().state,'NOT_SYNCED');
+  await s.poll('LOGIN_REQUIRED');
+  assert.equal(read().state,'LOGIN_REQUIRED');
+  const {job}=await s.poll();
+  assert.equal(read().state,'SYNCING');
+  await s.finish(job,{result:{coverage:{[keys[0]]:[]},requests:1}});
+  assert.deepEqual(read(),{state:'CONNECTED',completedAt:s.clock()});
+  s.advance(25_001);
+  assert.equal(read().state,'FAILED');
+  assert.equal(s.state.failure,null,'the projection must not modify coordinator storage');
+  await s.poll('ACCESS_DENIED');
+  assert.equal(read().state,'ACCESS_DENIED');
+  await s.coordinator.request('resume-access');
+  await s.coordinator.configure({...config,enabled:false});
+  assert.equal(read().state,'DISABLED');
+  const empty=scenario({orders:1,keys:[]});
+  await empty.poll();
+  assert.equal(empty.coordinator.workStatus(empty.state,empty.clock()).state,'NO_VALID_IDENTIFIERS');
 });
