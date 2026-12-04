@@ -220,7 +220,7 @@ async function encodePhoto(file: File) {
   });
 }
 
-export default function OrderChat({ id, order, onChange, actions, originalMessage, hideHeading = false, scrollHistory = false }: { id: string; order?: Work; onChange: () => Promise<void>; actions?: ReactNode; originalMessage?: string; hideHeading?: boolean; scrollHistory?: boolean }) {
+export default function OrderChat({ id, order, onChange, actions, originalMessage, hideHeading = false, scrollHistory = false, focusHistory = false }: { id: string; order?: Work; onChange: () => Promise<void>; actions?: ReactNode; originalMessage?: string; hideHeading?: boolean; scrollHistory?: boolean; focusHistory?: boolean }) {
   const { user } = useAuth();
   const account = String(user?.id);
   const [page, setPage] = useState(1), [text, setText] = useState(() => readChatDraft(account, id).text);
@@ -241,6 +241,9 @@ export default function OrderChat({ id, order, onChange, actions, originalMessag
   useUnsentChatWarning(text || (files.length ? 'Foto terlampir' : ''), busy);
   const historyScroller = useRef<HTMLDivElement>(null);
   const historyStart = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusHistory) historyScroller.current?.focus();
+  }, [focusHistory]);
   const older = useOlderMessages(id, scrollHistory, messages.data, historyScroller, historyStart);
   // Later pages can overlap when new messages arrive before the next request.
   // Page 1 is live and takes precedence so current delivery status stays accurate.

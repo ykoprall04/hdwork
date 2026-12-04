@@ -3,7 +3,9 @@
 const PAGE_SIZE = 10;
 const BATCH_SIZE = 23;
 const DEFAULT_SETTINGS = Object.freeze({enabled: false, start: '07:30', stop: '22:00', interval: 10});
-const SCOPE = "access_module='TIAL' AND command='order' AND telegram_timestamp IS NOT NULL AND status='IN_PROGRESS'";
+const ACTIVE_STATUSES = ['WAITING','IN_PROGRESS'];
+const SCOPE = "access_module='TIAL' AND command='order' AND telegram_timestamp IS NOT NULL AND status IN (" +
+  ACTIVE_STATUSES.map(status => "'" + status + "'").join(',') + ")";
 
 class BimaError extends Error {
   constructor(code, retryAt = 0) {
@@ -88,4 +90,4 @@ async function collect(keys, search, signal) {
   return {coverage, requests};
 }
 
-module.exports = {PAGE_SIZE, BATCH_SIZE, DEFAULT_SETTINGS, SCOPE, BimaError, lookupKey, settings, windowFor, validWorkorder, collect};
+module.exports = {PAGE_SIZE, BATCH_SIZE, DEFAULT_SETTINGS, ACTIVE_STATUSES, SCOPE, BimaError, lookupKey, settings, windowFor, validWorkorder, collect};
