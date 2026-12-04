@@ -88,4 +88,22 @@ Pada 4 Desember 2026, uji recovery staging memakai profil Chrome khusus dengan l
 
 - Cakupan dibaca dengan kueri yang sama dan satu filter tambahan untuk `WAITING`. Deduplikasi tetap berjalan sebelum pembentukan batch. Batch tetap maksimal 23 kunci dengan maksimal 10 WO per halaman dan jeda pencarian existing. Jumlah request per siklus bisa bertambah bila antrean menambah kunci unik atau jumlah halaman. Kunci yang sudah dipantau tetap dihitung satu kali per siklus. Tidak ada pencarian BIMA saat petugas membuka tabel atau melakukan PICK.
 - Publikasi sukses menambah satu SELECT bulk untuk snapshot sebelumnya. Penulisan tetap memakai transaksi dan insert batch yang sama. PROSES CEK memakai satu kueri gabungan untuk snapshot dan status operator, termasuk saat hasil filter kosong, melalui refresh yang sudah dipakai kolom BIMA. Jumlah query detail, alur Live Chat, dan frekuensi polling unread tetap sama.
-- Perbandingan status memakai `Map` dengan biaya CPU dan memori linear terhadap isi snapshot lama dan baru. Simulasi Cloud dengan pool palsu memakai 1.000 kunci, 3.000 WO, dan 1.000 perubahan. Dari 15 pengukuran publikasi, median waktu nyata 2,92 ms, median CPU proses 5,20 ms, dan median kenaikan puncak heap yang tersampel 1,98 MiB. Metadata menambah 49.000 byte JSON untuk 1.000 perubahan pada simulasi ini. Angka tersebut mengukur kerja JavaScript pada fixture. Waktu I/O MySQL, penggunaan RAM Chrome Windows, dan trafik portal BIMA belum diukur untuk rilis ini.
+- Perbandingan status memakai `Map` dengan biaya CPU dan memori linear terhadap isi snapshot lama dan baru. Simulasi Cloud dengan pool palsu memakai 1.000 kunci, 3.000 WO, dan 1.000 perubahan. Dari 15 pengukuran publikasi, median waktu nyata 2,92 ms, median CPU proses 5,20 ms, dan median kenaikan puncak heap yang tersampel 1,98 MiB. Metadata menambah 49.000 byte JSON untuk 1.000 perubahan pada simulasi ini. Angka tersebut mengukur kerja JavaScript pada fixture. Pengukuran fixture Windows dicatat pada bagian berikut. Trafik portal BIMA belum diukur untuk rilis ini.
+
+### Hasil staging Windows PR #38
+
+Validasi lokal menggunakan fixture pada commit `ac8f9d112e991bcb40513e86b33e8c81236f9572`. TypeScript, build frontend, regresi proyeksi INET, dan skenario Chrome BIMA lulus.
+
+| Pemeriksaan | Bukti |
+| --- | --- |
+| Monitoring WAITING dan PICK | Pada fixture MySQL 8.4.13, simulasi transisi ke IN_PROGRESS memakai key dan snapshot WO yang sama. Identifier asli bersuffix `-AOi` tetap utuh. Order ESKALASI tetap dalam cakupan. |
+| Nomor dan status WO | Pada 1920×1080, nomor dan status sejajar, tampil utuh, dan nomor dapat disalin dengan Ctrl+C. Status memakai warna teks. |
+| INET ORDER MASUK | TIAL dan LOGIC menampilkan INET lengkap untuk HD, Admin, dan Super Admin dalam cakupan modul yang diizinkan. SHOW_ONLY tetap menerima masking di ORDER MASUK. Fixture browser memverifikasi tampilan dan salin INET. |
+| Panel percakapan | Bukti Cloud memverifikasi pembukaan panel melalui Aksi dan fokus riwayat. |
+| Status koneksi | Fixture browser memverifikasi status koneksi, kondisi offline, dan label Data lama. |
+| Indikator perubahan WO | Fixture MySQL memverifikasi status sebelumnya. Browser memverifikasi tooltip WIB dan indikator hilang setelah 10 menit. |
+| Unread | Bukti Cloud memverifikasi badge Aksi hilang setelah pesan terlihat. |
+
+Working set gabungan Chrome headless tercatat 187 MiB saat startup dan 671 MiB setelah skenario UI fixture, dengan tambahan sekitar 9,1 detik CPU kumulatif. Skenario MySQL terisolasi dengan dua key, mencakup pembacaan cakupan, publikasi, dan pembacaan snapshot, tercatat 18,2 ms. Proses Node memakai 15 ms CPU dan tambahan 0,64 MiB RSS. Working set MySQL staging tercatat 50,7 MiB. CPU MySQL tersendiri dan resource sinkronisasi terhadap portal BIMA nyata belum diukur.
+
+Konfigurasi produksi, command Telegram global `/order`, dan 12 order dalam antrean tetap utuh selama staging.
