@@ -1023,8 +1023,9 @@ body {
 
 .op-bima-workorder {
   display:grid; grid-template-columns:min(12ch,46%) minmax(0,1fr);
-  align-items:baseline; column-gap:4px; white-space:nowrap;
+  align-items:baseline; column-gap:4px; white-space:normal;
 }
+.op-bima-text { overflow-wrap:anywhere; }
 .op-conversation-action { position:relative; overflow:visible; }
 .op-conversation-unread { position:absolute; inset:-5px -6px auto auto; pointer-events:none; }
 

@@ -55,9 +55,9 @@ export function BimaValue({snapshot, now}: {snapshot?: BimaSnapshot; now: number
       const recent = change && now >= change.at && now - change.at < 10 * 60_000;
       const title = recent ? `Sebelumnya ${change.from} · ${changedAt.format(change.at)} WIB` : undefined;
       return <div className="op-bima-workorder" key={number}>
-        <span className="truncate select-text tabular-nums" title={number}>{number}</span>
+        <span className="op-bima-text select-text tabular-nums" title={number}>{number}</span>
         <span className="flex min-w-0 items-baseline gap-0.5">
-          <span className={'truncate ' + color(status)} title={status}>{status}</span>
+          <span className={'op-bima-text ' + color(status)} title={status}>{status}</span>
           <span className={'w-2.5 shrink-0 ' + blue} title={title} aria-label={title}>{recent ? '↻' : null}</span>
         </span>
       </div>;

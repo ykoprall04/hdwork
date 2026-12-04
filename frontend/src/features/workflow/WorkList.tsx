@@ -206,8 +206,8 @@ export default function WorkList(){
   const inProcess=tab==='process';
   const editable=inProcess&&!error&&ownsActiveOrder(order,user?.id);
   const purpose=inProcess&&order.command==='config_psb'?order.purpose?.trim():undefined;
-  const inet=incomingLayout?order.inetMasked:order.inet??order.inetMasked;
-  const identifier=order.scIn||(inProcess?inet:order.inetMasked);
+  const inet=order.inet??order.inetMasked;
+  const identifier=order.scIn||((inProcess||incomingLayout)?inet:order.inetMasked);
   const compactIdentifier=processLayout||incomingLayout;
   const processInet=inet&&inet!==identifier?inet:null;
   const showOwner=processLayout&&!mine;

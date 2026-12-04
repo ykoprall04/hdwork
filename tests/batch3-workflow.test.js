@@ -88,7 +88,9 @@ test('B2C lists project serials with existing INET and purpose visibility',async
  const incoming=await read.list({area:'LOGIC',tab:'incoming'},actor);
  assert.equal(incoming.data[0].snOnt,'SN-NEW');
  assert.equal(incoming.data[0].inetMasked,'••••5678');
- assert.equal(incoming.data[0].inet,undefined);
+ assert.equal(incoming.data[0].inet,'12345678');
+ const observer=await read.list({area:'LOGIC',tab:'incoming'},{...actor,role:'SHOW_ONLY'});
+ assert.equal(observer.data[0].inet,undefined);
  assert.equal(incoming.data[0].purpose,undefined);
  const finished=await read.list({area:'LOGIC',tab:'finished'},actor);
  assert.ok(finished.data.every(order=>!Object.hasOwn(order,'purpose')&&!Object.hasOwn(order,'inet')&&!Object.hasOwn(order,'snOnt')));

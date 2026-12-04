@@ -28,8 +28,8 @@ async function run() {
   });
   const rows = [row(1,'found'),row(2,'empty'),row(3,'unsupported'),row(4,'unavailable'),row(5,'found',3),row(6,null,2,'req')];
   const incomingId='DGPS'+'1'.repeat(21)+'-AOi0'+'1'.repeat(21);
-  const waitingTial={...row(8,null),status:'WAITING',scIn:incomingId,ownerId:null,ownerName:null,snOnt:'ZTEG-FIXTURE',inetMasked:'••••3222'};
-  const waitingLogic={...waitingTial,id:'90000000-1000-4000-8000-000000000009',command:'config_psb',module:'LOGIC_PSB',snOnt:'HWTC-FIXTURE'};
+  const waitingTial={...row(8,null),status:'WAITING',scIn:incomingId,ownerId:null,ownerName:null,snOnt:'ZTEG-FIXTURE',inet:'123456783222',inetMasked:'••••3222'};
+  const waitingLogic={...waitingTial,id:'90000000-1000-4000-8000-000000000009',command:'config_psb',module:'LOGIC_PSB',snOnt:'HWTC-FIXTURE',inet:undefined};
   let bimaStatus={state:'CONNECTED',completedAt:Date.parse(date)-120_000};
   let role='HD', enabled=true, settings={enabled:true,start:'07:30',stop:'22:00',interval:10};
   const actions=[];
@@ -90,13 +90,19 @@ async function run() {
       assert.ok(await incomingLink.evaluate(node=>node.scrollWidth>node.clientWidth&&getComputedStyle(node).whiteSpace==='nowrap'));
       const cell=incomingLink.locator('xpath=ancestor::td');
       assert.equal(await cell.getByText(/SC\/IN:/).count(),0);
-      const inet=await cell.getByText('••••3222',{exact:true}).boundingBox();
+      const inet=await cell.getByText(area==='TIAL'?'123456783222':'••••3222',{exact:true}).boundingBox();
       const serial=await cell.getByText(sn,{exact:true}).boundingBox();
       assert.equal(serial.y,inet.y);
       if(output)await page.screenshot({path:path.join(output,`bima-incoming-${area.toLowerCase()}.png`),animations:'disabled'});
       await cell.getByRole('button',{name:'Salin identifier order'}).click();
       assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),incomingId);
     }
+    waitingTial.scIn=null;
+    await page.reload();
+    const fullInetLink=page.getByRole('link',{name:'123456783222',exact:true});
+    await fullInetLink.waitFor();
+    await fullInetLink.locator('xpath=ancestor::td').getByRole('button',{name:'Salin identifier order'}).click();
+    await page.waitForFunction(async()=>await navigator.clipboard.readText()==='123456783222');
     const processTab=()=>page.getByRole('navigation',{name:'Status pekerjaan'}).getByRole('button',{name:'PROSES CEK',exact:true});
     await processTab().click();
     const column=page.getByRole('columnheader',{name:'BIMA',exact:true});
@@ -111,7 +117,7 @@ async function run() {
     const number=page.getByText('WO069466072',{exact:true});
     await number.dblclick();
     await page.keyboard.press('Control+c');
-    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'WO069466072');
+    await page.waitForFunction(async()=>await navigator.clipboard.readText()==='WO069466072');
     assert.equal(await page.getByRole('button',{name:/Salin WO/}).count(),0);
     const change=page.getByText('↻',{exact:true}).first();
     assert.match(await change.getAttribute('title'),/Sebelumnya STARTWORK.*WIB/);
@@ -129,8 +135,8 @@ async function run() {
     const incomplete=page.getByText('INSCOMP',{exact:true}).first();
     const neutral=page.getByText('STATUS BARU',{exact:true}).first();
     const colors={};
-    for(const [device,width] of [['desktop',1440],['mobile',390]]) {
-      await page.setViewportSize({width,height:950});
+    for(const [device,width] of [['desktop',1920],['mobile',390]]) {
+      await page.setViewportSize({width,height:width===1920?1080:950});
       for(const theme of ['light','dark']){
         await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
         await complete.waitFor();
@@ -142,7 +148,7 @@ async function run() {
         assert.ok(await page.locator('.op-bima-workorder').evaluateAll(rows=>rows.every(row=>{
           const [number,status]=row.children;
           const a=number.getBoundingClientRect(),b=status.getBoundingClientRect();
-          return b.left>=a.right && Math.abs(a.top-b.top)<1 && getComputedStyle(status).whiteSpace==='nowrap';
+          return b.left>=a.right && Math.abs(a.top-b.top)<1 && [number,status.firstElementChild].every(text=>text.scrollWidth<=text.clientWidth && getComputedStyle(text).textOverflow!=='ellipsis');
         })));
         if(device==='desktop')colors[theme]=values[0][0];
         if(output)await page.screenshot({path:path.join(output,`bima-${device}-${theme}.png`),fullPage:true,animations:'disabled'});
